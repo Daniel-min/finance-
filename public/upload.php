@@ -108,7 +108,8 @@ $pendingList = $_SESSION['pending_reports'] ?? [];
 <head>
 <meta charset="utf-8">
 <title>Загрузка отчёта — Портфель</title>
-<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=PT+Serif:wght@400;700&family=Manrope:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="assets/style.css?v=2">
 </head>
 <body>
 <nav><a href="index.php">← Дашборд</a> <a href="logout.php" class="right">Выйти</a></nav>
