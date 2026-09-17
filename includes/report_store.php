@@ -2,9 +2,11 @@
 require_once __DIR__ . '/db.php';
 
 /**
- * Сохраняет разобранные данные отчёта в БД. Если отчёт с такой датой уже есть —
- * старые данные по нему удаляются (каскадно) и записываются заново.
- * Возвращает id записи в reports.
+ * Сохраняет разобранные данные отчёта в БД. Отчёт идентифицируется парой
+ * (номер счёта, дата отчёта) — у одного человека может быть несколько счетов
+ * ВТБ плюс сводный отчёт «по всем счетам», и все они датируются одним днём.
+ * Если отчёт с такими счётом и датой уже есть — старые данные по нему
+ * удаляются (каскадно) и записываются заново. Возвращает id записи в reports.
  */
 function save_report(array $data, string $originalFilename): int
 {
@@ -13,22 +15,23 @@ function save_report(array $data, string $originalFilename): int
     if (empty($meta['report_date'])) {
         throw new RuntimeException('В отчёте не найдена дата отчёта — сохранение отменено');
     }
+    $accountNumber = $meta['account_number'] ?? 'неизвестный счёт';
 
     $pdo->beginTransaction();
     try {
-        $existing = $pdo->prepare('SELECT id FROM reports WHERE report_date = ?');
-        $existing->execute([$meta['report_date']]);
+        $existing = $pdo->prepare('SELECT id FROM reports WHERE account_number = ? AND report_date = ?');
+        $existing->execute([$accountNumber, $meta['report_date']]);
         $existingId = $existing->fetchColumn();
         if ($existingId) {
             $pdo->prepare('DELETE FROM reports WHERE id = ?')->execute([$existingId]);
         }
 
         $stmt = $pdo->prepare(
-            'INSERT INTO reports (report_date, period_from, period_to, total_value, total_profit, total_profit_pct, original_filename)
-             VALUES (?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO reports (account_number, report_date, period_from, period_to, total_value, total_profit, total_profit_pct, original_filename)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         );
         $stmt->execute([
-            $meta['report_date'], $meta['period_from'], $meta['period_to'],
+            $accountNumber, $meta['report_date'], $meta['period_from'], $meta['period_to'],
             $meta['total_value'], $meta['total_profit'], $meta['total_profit_pct'],
             $originalFilename,
         ]);

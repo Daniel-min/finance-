@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS reports (
     id INT AUTO_INCREMENT PRIMARY KEY,
+    account_number VARCHAR(64) NOT NULL,
     report_date DATE NOT NULL,
     period_from DATE NULL,
     period_to DATE NULL,
@@ -8,7 +9,7 @@ CREATE TABLE IF NOT EXISTS reports (
     total_profit_pct DECIMAL(8,2) NULL,
     original_filename VARCHAR(255) NOT NULL,
     uploaded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_report_date (report_date)
+    UNIQUE KEY uq_account_date (account_number, report_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS category_totals (

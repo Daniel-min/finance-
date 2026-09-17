@@ -139,7 +139,8 @@ $pendingList = $_SESSION['pending_reports'] ?? [];
 ?>
     <div class="card">
         <h2>Превью — проверьте перед сохранением</h2>
-        <p><strong>Дата отчёта:</strong> <?= htmlspecialchars($meta['report_date'] ?? '—') ?>
+        <p><strong>Счёт:</strong> <?= htmlspecialchars($meta['account_number'] ?? '—') ?> &nbsp;
+           <strong>Дата отчёта:</strong> <?= htmlspecialchars($meta['report_date'] ?? '—') ?>
            (период <?= htmlspecialchars($meta['period_from'] ?? '—') ?> — <?= htmlspecialchars($meta['period_to'] ?? '—') ?>)</p>
         <p><strong>Стоимость портфеля:</strong> <?= fmt($meta['total_value'], ' ₽') ?>,
            прибыль <?= fmt($meta['total_profit'], ' ₽') ?> (<?= fmt($meta['total_profit_pct'], '%') ?>)</p>

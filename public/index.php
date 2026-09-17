@@ -19,7 +19,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delet
     exit;
 }
 
-$reports = $pdo->query('SELECT * FROM reports ORDER BY report_date ASC')->fetchAll();
+$allReports = $pdo->query('SELECT * FROM reports ORDER BY report_date DESC')->fetchAll();
+$accounts = array_values(array_unique(array_map(fn($r) => $r['account_number'], $allReports)));
+sort($accounts);
+
+$selectedAccount = $_GET['account'] ?? null;
+if ($selectedAccount === null || !in_array($selectedAccount, $accounts, true)) {
+    $preferred = array_filter($accounts, fn($a) => mb_stripos($a, 'всем') !== false);
+    $selectedAccount = $preferred ? reset($preferred) : ($accounts[0] ?? null);
+}
+
+$reports = array_values(array_filter($allReports, fn($r) => $r['account_number'] === $selectedAccount));
+usort($reports, fn($a, $b) => $a['report_date'] <=> $b['report_date']);
 $latestReport = end($reports) ?: null;
 
 $holdings = [];
@@ -31,15 +42,25 @@ if ($latestReport) {
     $holdings = $stmt->fetchAll();
 }
 
-$dividendsByYear = $pdo->query(
-    "SELECT YEAR(payment_date) y, kind, SUM(amount_rub) total, COUNT(*) cnt
-     FROM dividends GROUP BY y, kind ORDER BY y DESC"
-)->fetchAll();
+$dividendsByYear = [];
+$recentDividends = [];
+if ($selectedAccount !== null) {
+    $stmt = $pdo->prepare(
+        "SELECT YEAR(d.payment_date) y, d.kind, SUM(d.amount_rub) total, COUNT(*) cnt
+         FROM dividends d JOIN reports r ON r.id = d.report_id
+         WHERE r.account_number = ?
+         GROUP BY y, d.kind ORDER BY y DESC"
+    );
+    $stmt->execute([$selectedAccount]);
+    $dividendsByYear = $stmt->fetchAll();
 
-$recentDividends = $pdo->query(
-    'SELECT d.*, r.report_date FROM dividends d JOIN reports r ON r.id = d.report_id
-     ORDER BY payment_date DESC LIMIT 30'
-)->fetchAll();
+    $stmt = $pdo->prepare(
+        'SELECT d.* FROM dividends d JOIN reports r ON r.id = d.report_id
+         WHERE r.account_number = ? ORDER BY payment_date DESC LIMIT 30'
+    );
+    $stmt->execute([$selectedAccount]);
+    $recentDividends = $stmt->fetchAll();
+}
 
 $chartLabels = array_map(fn($r) => $r['report_date'], $reports);
 $chartValues = array_map(fn($r) => $r['total_value'], $reports);
@@ -60,9 +81,23 @@ $chartValues = array_map(fn($r) => $r['total_value'], $reports);
     <p class="notice">Сохранено отчётов: <?= (int)$_GET['saved'] ?>.</p>
 <?php endif; ?>
 
-<?php if (!$reports): ?>
+<?php if (!$allReports): ?>
     <p>Пока нет ни одного загруженного отчёта. <a href="upload.php">Загрузить первый</a>.</p>
 <?php else: ?>
+
+<div class="card">
+    <form method="get" class="inline-form">
+        <label>Счёт:
+            <select name="account" onchange="this.form.submit()">
+                <?php foreach ($accounts as $a): ?>
+                    <option value="<?= htmlspecialchars($a) ?>" <?= $a === $selectedAccount ? 'selected' : '' ?>>
+                        <?= htmlspecialchars($a) ?>
+                    </option>
+                <?php endforeach; ?>
+            </select>
+        </label>
+    </form>
+</div>
 
 <div class="card">
     <h2>Капитал во времени</h2>
@@ -120,12 +155,13 @@ $chartValues = array_map(fn($r) => $r['total_value'], $reports);
 </div>
 
 <div class="card">
-    <h2>Загруженные отчёты</h2>
+    <h2>Загруженные отчёты (все счета)</h2>
     <table>
-    <tr><th>Дата</th><th>Стоимость</th><th>Файл</th><th>Загружен</th><th></th></tr>
-    <?php foreach (array_reverse($reports) as $r): ?>
+    <tr><th>Дата</th><th>Счёт</th><th>Стоимость</th><th>Файл</th><th>Загружен</th><th></th></tr>
+    <?php foreach ($allReports as $r): ?>
         <tr>
             <td><?= htmlspecialchars($r['report_date']) ?></td>
+            <td class="muted"><?= htmlspecialchars($r['account_number']) ?></td>
             <td><?= fmt($r['total_value'], ' ₽') ?></td>
             <td><?= htmlspecialchars($r['original_filename']) ?></td>
             <td><?= htmlspecialchars($r['uploaded_at']) ?></td>

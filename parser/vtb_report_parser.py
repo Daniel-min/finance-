@@ -58,10 +58,14 @@ def full_text(pdf):
 def parse_meta(pages_text):
     all_text = "\n".join(pages_text)
     meta = {"report_date": None, "period_from": None, "period_to": None,
-            "total_value": None, "total_profit": None, "total_profit_pct": None}
+            "total_value": None, "total_profit": None, "total_profit_pct": None,
+            "account_number": None}
     m = re.search(r"Дата отчёта\s+(\d{2}\.\d{2}\.\d{4})", all_text)
     if m:
         meta["report_date"] = parse_date(m.group(1))
+    m = re.search(r"Номер счета\s*\n?\s*(.+)", all_text)
+    if m:
+        meta["account_number"] = m.group(1).strip()
     m = re.search(r"За период\s+(\d{2}\.\d{2}\.\d{4})\s*-\s*(\d{2}\.\d{2}\.\d{4})", all_text)
     if m:
         meta["period_from"] = parse_date(m.group(1))
