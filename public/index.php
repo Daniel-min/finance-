@@ -216,6 +216,13 @@ $pageData = [
     <div class="chart-wrap"><svg id="capChart" viewBox="0 0 1080 320"></svg><div class="tooltip" id="capTip"></div></div>
 </div>
 
+<div class="card">
+    <h2>Ежемесячный денежный поток по счетам</h2>
+    <p class="hint">Дивиденды и купоны, поступившие на каждый счёт помесячно (без сводного «по всем счетам», чтобы не задваивать)</p>
+    <div class="chart-wrap"><svg id="accFlowsChart" viewBox="0 0 1080 260"></svg><div class="tooltip" id="accFlowsTip"></div></div>
+    <div class="legend" id="accFlowsLegend"></div>
+</div>
+
 <div class="row2">
     <div class="card">
         <h2>Портфель по типам активов</h2>
@@ -234,13 +241,6 @@ $pageData = [
     <h2>Портфель по отраслям</h2>
     <p class="hint">Доля отрасли в стоимости портфеля; «Прочее» — фонды недвижимости, ПИФы и позиции без указанной отрасли</p>
     <div class="chart-wrap"><svg id="sectorChart" viewBox="0 0 1080 340"></svg><div class="tooltip" id="sectorTip"></div></div>
-</div>
-
-<div class="card">
-    <h2>Ежемесячный денежный поток по счетам</h2>
-    <p class="hint">Дивиденды и купоны, поступившие на каждый счёт помесячно (без сводного «по всем счетам», чтобы не задваивать)</p>
-    <div class="chart-wrap"><svg id="accFlowsChart" viewBox="0 0 1080 260"></svg><div class="tooltip" id="accFlowsTip"></div></div>
-    <div class="legend" id="accFlowsLegend"></div>
 </div>
 
 <div class="card">
