@@ -82,7 +82,6 @@ $categoryAlloc = [];
 $sectorAlloc = [];
 $fees = null;
 $divTotals = ['dividend' => 0, 'coupon' => 0];
-$monthlyFlows = [];
 
 if ($latestReport) {
     $reportId = $latestReport['id'];
@@ -127,23 +126,6 @@ if ($latestReport) {
         $divTotals[$row['kind']] = (float)$row['total'];
     }
 
-    $stmt = $pdo->prepare(
-        "SELECT DATE_FORMAT(payment_date, '%Y-%m') ym, kind, SUM(amount_rub) total
-         FROM dividends WHERE report_id = ? GROUP BY ym, kind ORDER BY ym"
-    );
-    $stmt->execute([$reportId]);
-    $monthMap = [];
-    foreach ($stmt->fetchAll() as $row) {
-        $monthMap[$row['ym']][$row['kind']] = (float)$row['total'];
-    }
-    foreach ($monthMap as $ym => $vals) {
-        [$y, $m] = explode('-', $ym);
-        $monthlyFlows[] = [
-            'month' => $ruMonths[$m] . ' ' . substr($y, 2),
-            'dividends' => $vals['dividend'] ?? 0,
-            'coupons' => $vals['coupon'] ?? 0,
-        ];
-    }
 }
 
 $recentDividends = [];
@@ -180,7 +162,6 @@ $pageData = [
     'capital' => $capital,
     'categoryAlloc' => $categoryAlloc,
     'sectorAlloc' => $sectorAlloc,
-    'monthlyFlows' => $monthlyFlows,
     'accountFlowSeries' => $accountFlowSeries,
     'accountList' => $individualAccounts,
     'accountColors' => $accountColors,
@@ -260,13 +241,6 @@ $pageData = [
     <p class="hint">Дивиденды и купоны, поступившие на каждый счёт помесячно (без сводного «по всем счетам», чтобы не задваивать)</p>
     <div class="chart-wrap"><svg id="accFlowsChart" viewBox="0 0 1080 260"></svg><div class="tooltip" id="accFlowsTip"></div></div>
     <div class="legend" id="accFlowsLegend"></div>
-</div>
-
-<div class="card">
-    <h2>Дивиденды и купоны по месяцам (выбранный счёт)</h2>
-    <p class="hint" id="flowsHint">Фактические выплаты, полученные на счёт</p>
-    <div class="chart-wrap"><svg id="flowsChart" viewBox="0 0 1080 260"></svg><div class="tooltip" id="flowsTip"></div></div>
-    <div class="legend" id="flowsLegend"></div>
 </div>
 
 <div class="card">
@@ -590,47 +564,6 @@ function drawAccountFlows(){
   ).join('') + `<div class="legend-item"><span class="swatch" style="border:1.5px dashed ${muted}; background:transparent;"></span>Итого за месяц</div>`;
 }
 
-/* ---------------- Monthly dividends/coupons ---------------- */
-function drawFlows(){
-  const svg = document.getElementById('flowsChart');
-  svg.innerHTML='';
-  const rows = DATA.monthlyFlows;
-  if(rows.length===0) return;
-  const W=1080,H=260, M={l:70,r:20,t:14,b:34};
-  const iw=W-M.l-M.r, ih=H-M.t-M.b;
-  const n = rows.length;
-  const vmax = niceMax(Math.max(...rows.map(r=>r.dividends+r.coupons))*1.15);
-  const bw=(iw/n)*0.55;
-  const x = i => M.l + (iw*i/n) + (iw/n-bw)/2;
-  const y = v => M.t + ih - (v/vmax)*ih;
-  for(let t=0;t<=3;t++){ const v=vmax*t/3, yy=y(v);
-    svg.appendChild(svgEl('line',{x1:M.l,x2:W-M.r,y1:yy,y2:yy,class:'grid-line'}));
-    const lbl=svgEl('text',{x:M.l-10,y:yy+4,class:'axis-text','text-anchor':'end'}); lbl.textContent=fmtRubShort(v); svg.appendChild(lbl);
-  }
-  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
-  const accent2 = getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim();
-  const tip = document.getElementById('flowsTip');
-  rows.forEach((r,i)=>{
-    const bx=x(i);
-    const yDiv0 = y(0), yDiv1 = y(r.dividends);
-    svg.appendChild(svgEl('rect',{x:bx,y:yDiv1,width:bw,height:Math.max(yDiv0-yDiv1,0),fill:accent,rx:2}));
-    const yCop1 = y(r.dividends+r.coupons);
-    svg.appendChild(svgEl('rect',{x:bx,y:yCop1,width:bw,height:Math.max(yDiv1-yCop1-1,0),fill:accent2,rx:2}));
-    const hit=svgEl('rect',{x:bx-2,y:M.t,width:bw+4,height:ih,fill:'transparent'});
-    hit.addEventListener('mousemove', ()=>{
-      const box=svg.getBoundingClientRect();
-      tip.style.left=((bx+bw/2)/W*box.width)+'px'; tip.style.top=((yCop1-14)/H*box.height)+'px'; tip.style.opacity=1;
-      tip.innerHTML=`<b>${r.month}</b><br>Дивиденды: ${fmtRubShort(r.dividends)}<br>Купоны: ${fmtRubShort(r.coupons)}`;
-    });
-    hit.addEventListener('mouseleave', ()=> tip.style.opacity=0);
-    svg.appendChild(hit);
-    const lbl=svgEl('text',{x:bx+bw/2,y:H-10,class:'axis-text','text-anchor':'middle'}); lbl.textContent=r.month; svg.appendChild(lbl);
-  });
-  document.getElementById('flowsLegend').innerHTML = `
-    <div class="legend-item"><span class="swatch" style="background:${accent}"></span>Дивиденды</div>
-    <div class="legend-item"><span class="swatch" style="background:${accent2}"></span>Купоны</div>`;
-}
-
 /* ---------------- Holdings table ---------------- */
 let activeCat = 'Все';
 let sortKey = 'value', sortDir = -1;
@@ -668,7 +601,7 @@ document.querySelectorAll('thead th.sortable').forEach(th=>{
   });
 });
 
-function drawAll(){ drawKpis(); drawCapChart(); drawDonut(); drawSectors(); drawMovers(); drawAccountFlows(); drawFlows(); renderTable(); }
+function drawAll(){ drawKpis(); drawCapChart(); drawDonut(); drawSectors(); drawMovers(); drawAccountFlows(); renderTable(); }
 drawAll();
 if(window.matchMedia){ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawAll); }
 </script>
