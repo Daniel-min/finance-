@@ -77,3 +77,18 @@ CREATE TABLE IF NOT EXISTS cash_flows (
     total DECIMAL(16,2) NULL,
     FOREIGN KEY (report_id) REFERENCES reports(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Капитал вне брокерского портфеля (наличные/счета, недвижимость, вложения) — вкладка «Капитал».
+-- Также создаётся автоматически при первом заходе на capital.php / capital_save.php, если таблицы ещё нет.
+CREATE TABLE IF NOT EXISTS capital_snapshots (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    snapshot_date DATE NOT NULL,
+    usd_rate DECIMAL(10,4) NULL,
+    financial_json TEXT NOT NULL,
+    property_json TEXT NOT NULL,
+    investments_json TEXT NOT NULL,
+    total_rub DECIMAL(16,2) NOT NULL,
+    total_usd DECIMAL(16,2) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_date (snapshot_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
