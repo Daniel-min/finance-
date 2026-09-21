@@ -92,3 +92,14 @@ CREATE TABLE IF NOT EXISTS capital_snapshots (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uq_date (snapshot_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Помесячные доходы/расходы — вкладка «Доходы/Расходы».
+-- Также создаётся автоматически при первом заходе на flows.php, если таблицы ещё нет.
+CREATE TABLE IF NOT EXISTS monthly_flows (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    flow_month DATE NOT NULL,
+    income DECIMAL(16,2) NULL,
+    expense DECIMAL(16,2) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_month (flow_month)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

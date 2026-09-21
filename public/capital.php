@@ -80,10 +80,10 @@ $pageData = ['capital' => $capital];
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Капитал — дашборд</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=PT+Serif:wght@400;700&family=Manrope:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="assets/style.css?v=4">
+<link rel="stylesheet" href="assets/style.css?v=5">
 </head>
 <body>
-<nav><a href="index.php">← Дашборд</a> <a href="upload.php">Загрузить отчёт</a> <a href="calculator.php">Калькулятор</a> <span>Капитал</span> <a href="logout.php" class="right">Выйти</a></nav>
+<nav><a href="index.php">← Дашборд</a> <a href="upload.php">Загрузить отчёт</a> <a href="calculator.php">Калькулятор</a> <span>Капитал</span> <a href="flows.php">Доходы/Расходы</a> <a href="logout.php" class="right">Выйти</a></nav>
 <main>
 
 <div class="dash-header">
