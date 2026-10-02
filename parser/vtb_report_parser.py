@@ -121,6 +121,9 @@ def parse_holdings_row(cells, category):
         if m:
             value_change_abs = parse_number(m.group(1))
             value_change_pct = parse_number(m.group(2))
+            # в PDF процент печатается без знака — знак есть только у суммы изменения
+            if value_change_pct is not None and value_change_abs is not None and value_change_abs < 0:
+                value_change_pct = -abs(value_change_pct)
 
     profit_lines = profit_cell.splitlines()
     profit = parse_number(profit_lines[0]) if profit_lines else None

@@ -178,7 +178,9 @@ $tableHoldings = array_map(fn($h) => [
     'qty' => $h['quantity'] !== null ? (float)$h['quantity'] : null,
     'price' => $h['current_price'] !== null ? (float)$h['current_price'] : null,
     'avg_price' => $h['avg_price'] !== null ? (float)$h['avg_price'] : null,
-    'change_pct' => $h['value_change_pct'] !== null ? (float)$h['value_change_pct'] / 100 : null,
+    'change_pct' => $h['value_change_pct'] !== null
+        ? ((float)$h['value_change_abs'] < 0 ? -abs((float)$h['value_change_pct']) : (float)$h['value_change_pct']) / 100
+        : null,
     'value' => $h['current_value'] !== null ? (float)$h['current_value'] : null,
     'share_pct' => $h['share_pct'] !== null ? (float)$h['share_pct'] / 100 : null,
 ], $holdings);
