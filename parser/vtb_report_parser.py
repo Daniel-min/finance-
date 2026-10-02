@@ -115,9 +115,13 @@ def parse_holdings_row(cells, category):
 
     value_lines = value_cell.splitlines()
     current_value = parse_number(value_lines[0]) if value_lines else None
+    currency = "RUB"
+    for sym, code in CURRENCY_SYMBOLS.items():
+        if value_lines and sym in value_lines[0]:
+            currency = code
     value_change_abs, value_change_pct = None, None
     if len(value_lines) > 1:
-        m = re.match(r"\s*(" + NUM + r")\s*₽?\s*\|\s*(" + NUM + r")\s*%", value_lines[1])
+        m = re.match(r"\s*(" + NUM + r")\s*[₽$¥€]?\s*\|\s*(" + NUM + r")\s*%", value_lines[1])
         if m:
             value_change_abs = parse_number(m.group(1))
             value_change_pct = parse_number(m.group(2))
@@ -153,8 +157,89 @@ def parse_holdings_row(cells, category):
         "share_pct": share_pct,
         "industry": industry,
         "country": country,
+        "currency": currency,
         "confidence": "high",
     }
+
+
+CURRENCY_SYMBOLS = {"$": "USD", "¥": "CNY", "€": "EUR"}
+CURRENCY_NAMES = {"USD": "Доллар США", "CNY": "Китайский юань", "EUR": "Евро"}
+HEADER_TAIL = "в портфеле и страна"
+VAL = r"(?:" + MONEY + r"\s*[₽$¥€]|-)"
+PCT = r"(?:[-+]?\d+(?:,\d+)?\s*%|-)"
+MERGED_LINE1 = re.compile(r"^(?P<name>.+?)\s+(?P<value>" + VAL + r")\s+(?P<profit>" + VAL + r")\s+(?P<price>" + VAL + r")\s+(?P<share>" + PCT + r")\s+(?P<ind>.+)$")
+MERGED_LINE2 = re.compile(r"^(?P<name>.*?)\s*(?P<chg>" + MONEY + r"\s*[₽$¥€]\s*\|\s*" + NUM + r"\s*%|-)\s+(?P<ppct>" + PCT + r")\s+(?P<avg>" + VAL + r")\s+(?P<country>.+)$")
+
+
+def parse_merged_first_row(blob, category):
+    """Первая позиция категории, которую pdfplumber склеил с заголовком таблицы в одну ячейку."""
+    lines = blob.splitlines()
+    idx = next((i for i, l in enumerate(lines) if HEADER_TAIL in l), None)
+    if idx is not None and idx + 1 >= len(lines):
+        return "empty"
+    if idx is None or idx + 2 >= len(lines):
+        return None
+    m1 = MERGED_LINE1.match(lines[idx + 1].strip())
+    m2 = MERGED_LINE2.match(lines[idx + 2].strip())
+    if m1 and m1.group("value") == "-":
+        return "sold"
+    if not m1 or not m2:
+        return None
+    rest = [l.strip() for l in lines[idx + 3:] if l.strip()]
+    qty_line = next((l for l in rest if re.match(r"^[\d\s ]+\s*шт\.?$", l)), None)
+    name_tail = [l for l in rest if l != qty_line]
+    name = " ".join([m1.group("name"), m2.group("name")] + name_tail).strip()
+    chg_abs = chg_pct = None
+    if m2.group("chg") != "-":
+        a, p = m2.group("chg").split("|")
+        chg_abs, chg_pct = parse_number(a), parse_number(p)
+        if chg_pct is not None and chg_abs is not None and chg_abs < 0:
+            chg_pct = -abs(chg_pct)
+    currency = next((code for sym, code in CURRENCY_SYMBOLS.items() if sym in m1.group("value")), "RUB")
+    return {
+        "category": category, "name": name,
+        "quantity": parse_number(qty_line.replace("шт.", "").replace("шт", "")) if qty_line else None,
+        "current_value": parse_number(m1.group("value")),
+        "value_change_abs": chg_abs, "value_change_pct": chg_pct,
+        "profit": parse_number(m1.group("profit")),
+        "profit_pct": parse_number(m2.group("ppct")),
+        "current_price": parse_number(m1.group("price")),
+        "avg_price": parse_number(m2.group("avg")),
+        "share_pct": parse_number(m1.group("share")),
+        "industry": None if m1.group("ind").strip() == "-" else m1.group("ind").strip(),
+        "country": m2.group("country").strip(),
+        "currency": currency,
+        "confidence": "high",
+    }
+
+
+def convert_to_rub(holdings, first_page_text, total_value):
+    """Валютные позиции (еврооблигации в $/¥) пересчитываются в рубли по курсу, выведенному
+    из доли валюты в портфеле на первой странице отчёта; запасной вариант — доля самой позиции."""
+    foreign = [h for h in holdings if h.get("currency", "RUB") != "RUB" and h["current_value"]]
+    if not foreign or not total_value:
+        return
+    rates = {}
+    for code, title in CURRENCY_NAMES.items():
+        m = re.search(re.escape(title) + r"\s*\((" + NUM + r")\s*%\)", first_page_text)
+        if not m:
+            continue
+        cash = re.search(re.escape(title) + r"\s+(" + MONEY + r")\s*[$¥€]", first_page_text)
+        sum_cur = sum(h["current_value"] for h in foreign if h["currency"] == code)
+        sum_cur += parse_number(cash.group(1)) if cash else 0
+        if sum_cur > 0:
+            rates[code] = parse_number(m.group(1)) / 100 * total_value / sum_cur
+    for h in foreign:
+        rate = rates.get(h["currency"])
+        if rate is None and h.get("share_pct"):
+            rate = h["share_pct"] / 100 * total_value / h["current_value"]
+        if rate is None:
+            continue
+        h["value_original"] = h["current_value"]
+        h["fx_rate"] = round(rate, 4)
+        for k in ("current_value", "value_change_abs", "profit", "current_price", "avg_price"):
+            if h.get(k) is not None:
+                h[k] = round(h[k] * rate, 2)
 
 
 def parse_holdings_section(pdf, start_page, end_page):
@@ -182,7 +267,11 @@ def parse_holdings_section(pdf, start_page, end_page):
                 m = ITOGO_RE.search(blob)
                 if not m:
                     # первая позиция в категории иногда влеплена в этот же блок текстом
-                    unparsed.append({"category": current_category, "raw": blob, "confidence": "low"})
+                    merged = parse_merged_first_row(blob, current_category)
+                    if isinstance(merged, dict):
+                        holdings.append(merged)
+                    elif merged is None:
+                        unparsed.append({"category": current_category, "raw": blob, "confidence": "low"})
                 continue
 
             if len(cells) == 1 and "Итого" in cells[0]:
@@ -398,6 +487,7 @@ def parse_report(path):
 
         fees = parse_fees(pages_text)
         cash_flows = parse_cash_flows(pages_text)
+        convert_to_rub(holdings, pages_text[0], meta["total_value"])
 
     return {
         "meta": meta,

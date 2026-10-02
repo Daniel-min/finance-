@@ -3,6 +3,7 @@ function render_nav(string $current): void
 {
     $items = [
         'index.php' => 'Портфель',
+        'digest.php' => 'Дайджест',
         'upload.php' => 'Загрузить отчёт',
         'calculator.php' => 'Калькулятор',
         'capital.php' => 'Капитал',
