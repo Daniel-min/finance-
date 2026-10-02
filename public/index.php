@@ -511,8 +511,9 @@ function drawMovers(){
   const W=640,H=300, M={l:190,r:50,t:6,b:6};
   const iw=W-M.l-M.r;
   const rowH = (H-M.t-M.b)/items.length;
-  const vmax = Math.max(...items.map(h=>Math.abs(h.change_pct)))*1.1 || 1;
-  const xScale = v => (v/vmax) * (iw/2);
+  const vmax = Math.max(...items.map(h=>Math.abs(h.change_pct))) || 1;
+  const labelRoom = 52;
+  const xScale = v => (v/vmax) * (iw/2 - labelRoom);
   const midX = M.l + iw/2;
   svg.appendChild(svgEl('line',{x1:midX,x2:midX,y1:M.t,y2:H-M.b,class:'grid-line'}));
   const tip = document.getElementById('moversTip');
