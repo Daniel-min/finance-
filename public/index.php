@@ -2,6 +2,7 @@
 define('APP_ROOT', '/var/www/u3551689/data/portfolio-app');
 require_once APP_ROOT . '/includes/auth.php';
 require_login();
+require_once APP_ROOT . '/includes/nav.php';
 require_once APP_ROOT . '/includes/db.php';
 
 function fmt($n, $suffix = '')
@@ -213,7 +214,7 @@ $pageData = [
 <link rel="stylesheet" href="assets/style.css?v=5">
 </head>
 <body>
-<nav><span>Портфель</span> <a href="upload.php">Загрузить отчёт</a> <a href="calculator.php">Калькулятор</a> <a href="capital.php">Капитал</a> <a href="flows.php">Доходы/Расходы</a> <a href="logout.php" class="right">Выйти</a></nav>
+<?php render_nav('index.php'); ?>
 <main>
 
 <?php if (isset($_GET['saved'])): ?>

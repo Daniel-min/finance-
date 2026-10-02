@@ -2,6 +2,7 @@
 define('APP_ROOT', '/var/www/u3551689/data/portfolio-app');
 require_once APP_ROOT . '/includes/auth.php';
 require_login();
+require_once APP_ROOT . '/includes/nav.php';
 require_once APP_ROOT . '/includes/db.php';
 
 $pdo = db();
@@ -25,6 +26,18 @@ if ($count === 0) {
     }
 }
 
+// Уточнения по свежим месяцам (с августа 2026 итог расходов в таблице не включает
+// «Рабочие вопросы» и «Внеплановые траты» — здесь сумма по всем категориям).
+$updates = [
+    ['2026-08-01', 1031270.81, 224282],
+    ['2026-09-01', 530503.64, 285589],
+];
+$stmt = $pdo->prepare('INSERT INTO monthly_flows (flow_month, income, expense) VALUES (?,?,?)
+    ON DUPLICATE KEY UPDATE income = VALUES(income), expense = VALUES(expense)');
+foreach ($updates as $u) {
+    $stmt->execute($u);
+}
+
 $rows = $pdo->query('SELECT * FROM monthly_flows ORDER BY flow_month ASC')->fetchAll();
 $flows = array_map(function ($r) {
     return [
@@ -46,7 +59,7 @@ $pageData = ['flows' => $flows];
 <link rel="stylesheet" href="assets/style.css?v=5">
 </head>
 <body>
-<nav><a href="index.php">← Дашборд</a> <a href="upload.php">Загрузить отчёт</a> <a href="calculator.php">Калькулятор</a> <a href="capital.php">Капитал</a> <span>Доходы/Расходы</span> <a href="logout.php" class="right">Выйти</a></nav>
+<?php render_nav('flows.php'); ?>
 <main>
 
 <div class="dash-header">

@@ -2,6 +2,7 @@
 define('APP_ROOT', '/var/www/u3551689/data/portfolio-app');
 require_once APP_ROOT . '/includes/auth.php';
 require_login();
+require_once APP_ROOT . '/includes/nav.php';
 require_once APP_ROOT . '/includes/parser_bridge.php';
 require_once APP_ROOT . '/includes/report_store.php';
 
@@ -112,7 +113,7 @@ $pendingList = $_SESSION['pending_reports'] ?? [];
 <link rel="stylesheet" href="assets/style.css?v=5">
 </head>
 <body>
-<nav><a href="index.php">← Дашборд</a> <a href="calculator.php">Калькулятор</a> <a href="capital.php">Капитал</a> <a href="flows.php">Доходы/Расходы</a> <a href="logout.php" class="right">Выйти</a></nav>
+<?php render_nav('upload.php'); ?>
 <main>
 <h1>Загрузка отчёта ВТБ</h1>
 

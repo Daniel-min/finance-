@@ -2,6 +2,7 @@
 define('APP_ROOT', '/var/www/u3551689/data/portfolio-app');
 require_once APP_ROOT . '/includes/auth.php';
 require_login();
+require_once APP_ROOT . '/includes/nav.php';
 ?>
 <!doctype html>
 <html lang="ru">
@@ -13,7 +14,7 @@ require_login();
 <link rel="stylesheet" href="assets/style.css?v=5">
 </head>
 <body>
-<nav><a href="index.php">← Дашборд</a> <a href="upload.php">Загрузить отчёт</a> <span>Калькулятор</span> <a href="capital.php">Капитал</a> <a href="flows.php">Доходы/Расходы</a> <a href="logout.php" class="right">Выйти</a></nav>
+<?php render_nav('calculator.php'); ?>
 <main>
 
 <div class="dash-header">
