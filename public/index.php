@@ -39,11 +39,13 @@ $ruMonths = ['01' => 'Янв', '02' => 'Фев', '03' => 'Мар', '04' => 'Ап
 // Ежемесячный денежный поток по всем счетам сразу (без сводного "по всем счетам", чтобы не задваивать)
 $individualAccounts = array_values(array_filter($accounts, fn($a) => mb_stripos($a, 'всем') === false));
 $latestReportIdByAccount = [];
+$latestDateByAccount = [];
 foreach ($individualAccounts as $acc) {
     $accReports = array_values(array_filter($allReports, fn($r) => $r['account_number'] === $acc));
     usort($accReports, fn($a, $b) => $b['report_date'] <=> $a['report_date']);
     if ($accReports) {
         $latestReportIdByAccount[$acc] = $accReports[0]['id'];
+        $latestDateByAccount[$acc] = $accReports[0]['report_date'];
     }
 }
 $accountMonthly = [];
@@ -120,18 +122,26 @@ if ($latestReport) {
     $stmt->execute([$reportId]);
     $fees = $stmt->fetch() ?: null;
 
-    $stmt = $pdo->prepare('SELECT kind, SUM(amount_rub) total FROM dividends WHERE report_id = ? GROUP BY kind');
-    $stmt->execute([$reportId]);
-    foreach ($stmt->fetchAll() as $row) {
-        $divTotals[$row['kind']] = (float)$row['total'];
-    }
+}
 
+// Выплаты для сводного счёта: если по всем отдельным счетам есть отчёты свежее сводного — берём их.
+$divReportIds = $latestReport ? [$latestReport['id']] : [];
+$isAggregate = $selectedAccount !== null && mb_stripos($selectedAccount, 'всем') !== false;
+if ($isAggregate && $individualAccounts && count($latestDateByAccount) === count($individualAccounts)
+    && (!$latestReport || min($latestDateByAccount) > $latestReport['report_date'])) {
+    $divReportIds = array_values($latestReportIdByAccount);
 }
 
 $recentDividends = [];
-if ($latestReport) {
-    $stmt = $pdo->prepare('SELECT * FROM dividends WHERE report_id = ? ORDER BY payment_date DESC LIMIT 30');
-    $stmt->execute([$latestReport['id']]);
+if ($divReportIds) {
+    $placeholders = implode(',', array_fill(0, count($divReportIds), '?'));
+    $stmt = $pdo->prepare("SELECT kind, SUM(amount_rub) total FROM dividends WHERE report_id IN ($placeholders) GROUP BY kind");
+    $stmt->execute($divReportIds);
+    foreach ($stmt->fetchAll() as $row) {
+        $divTotals[$row['kind']] = (float)$row['total'];
+    }
+    $stmt = $pdo->prepare("SELECT * FROM dividends WHERE report_id IN ($placeholders) ORDER BY payment_date DESC LIMIT 30");
+    $stmt->execute($divReportIds);
     $recentDividends = $stmt->fetchAll();
 }
 
