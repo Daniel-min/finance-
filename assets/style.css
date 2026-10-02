@@ -208,3 +208,11 @@ button.danger{ background:var(--bad); padding:4px 10px; font-size:12px; }
   padding-top:14px; border-top:1px solid var(--border); flex-wrap:wrap; gap:10px;
 }
 .snap-total{ font-family:"PT Serif", Georgia, serif; font-weight:700; font-size:18px; font-variant-numeric: tabular-nums; }
+
+.movers-notes{ display:grid; grid-template-columns:1fr 1fr; gap:24px; }
+@media (max-width:880px){ .movers-notes{ grid-template-columns:1fr; } }
+.movers-notes h3{ font-size:12px; text-transform:uppercase; letter-spacing:.04em; margin:0 0 8px; }
+.mover-note{ padding:12px 0; border-top:1px solid var(--border); }
+.mover-note-head{ display:flex; justify-content:space-between; gap:12px; font-size:14px; }
+.mover-note-head span{ font-weight:700; font-variant-numeric:tabular-nums; }
+.mover-note p{ margin:6px 0 0; font-size:13px; line-height:1.45; color:var(--text-secondary); }

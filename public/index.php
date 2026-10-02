@@ -211,7 +211,7 @@ $pageData = [
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Портфель — дашборд</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=PT+Serif:wght@400;700&family=Manrope:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="assets/style.css?v=5">
+<link rel="stylesheet" href="assets/style.css?v=6">
 </head>
 <body>
 <?php render_nav('index.php'); ?>
@@ -265,8 +265,17 @@ $pageData = [
     </div>
     <div class="card">
         <h2>Лидеры и аутсайдеры</h2>
-        <p class="hint">Изменение стоимости позиции за период, топ‑6 в каждую сторону</p>
+        <p class="hint">Текущая цена к вашей средней цене покупки, топ‑6 в каждую сторону</p>
         <div class="chart-wrap"><svg id="moversChart" viewBox="0 0 640 300"></svg><div class="tooltip" id="moversTip"></div></div>
+    </div>
+</div>
+
+<div class="card">
+    <h2>Почему они лидеры и аутсайдеры</h2>
+    <p class="hint">Процент из отчёта ВТБ — это не изменение за месяц, а насколько текущая цена отличается от вашей средней цены покупки. Контекст — по новостям на октябрь 2026</p>
+    <div class="movers-notes">
+        <div><h3 class="up">Лидеры</h3><div id="moversNotesUp"></div></div>
+        <div><h3 class="down">Аутсайдеры</h3><div id="moversNotesDown"></div></div>
     </div>
 </div>
 
@@ -635,7 +644,41 @@ document.querySelectorAll('thead th.sortable').forEach(th=>{
   });
 });
 
-function drawAll(){ drawKpis(); drawCapChart(); drawDonut(); drawSectors(); drawMovers(); drawAccountFlows(); renderTable(); }
+/* ---------------- Movers explanations ---------------- */
+const ZPIF_NOTE = 'ЗПИФ недвижимости: ключевая ставка снижалась с 21% (июнь 2025) до 14,5% (апрель 2026) — арендный доход стал выгоднее депозитов и облигаций, деньги пошли в фонды, паи подорожали.';
+const MOVER_NOTES = [
+  {match: n => n.includes('Алроса'), text: 'Цены на алмазы падают пятый год подряд (−60% от пика 2022), плюс экспортная пошлина. За 1-е полугодие 2026 — убыток ~10 млрд ₽ вместо прибыли 40 млрд годом ранее, свободный денежный поток отрицательный. Летом 2026 акции обновили исторический минимум.'},
+  {match: n => n.includes('Русагро'), text: 'Корпоративный риск: уголовное дело основателя Вадима Мошковича, в мае 2026 суд конфисковал его пакет (~65%) в доход государства. Бизнес и дивиденды продолжаются, но рынок закладывает неопределённость с управлением.'},
+  {match: n => n.includes('НоваБев'), text: 'Чистая прибыль снижается, вместе с ней урезаны дивиденды: 10 ₽ за 2025 год и 8 ₽ рекомендовано за 1-е полугодие 2026.'},
+  {match: n => n === 'Газпром', text: 'Не платит дивиденды за 2023 и 2024 годы, в бюджете на 2026-й их тоже нет. Европейский экспорт газа потерян, а капзатраты остаются огромными — акционерам ничего не достаётся.'},
+  {match: n => n.includes('Полюс'), text: 'В июле 2026 акции упали ~25% за день: менеджмент предложил приостановить дивиденды до 2030 года. Рынок списал примерно тысячу рублей ожидаемых выплат на акцию.'},
+  {match: n => n.includes('Башнефть'), text: 'С мая 2026 префы потеряли ~21% на снижении цен на нефть: меньше выручка — меньше ожидаемые дивиденды, на которых и держится цена префов.'},
+  {match: n => n.includes('Рентный доход'), text: ZPIF_NOTE + ' По самому фонду: выплата на пай +9%, доход от недвижимости +14%.'},
+  {match: n => n.includes('Атриум') || n.includes('ПАРУС'), text: ZPIF_NOTE},
+  {match: n => n.includes('Мать и Дитя'), text: 'Растущий бизнес частной медицины: выручка за 1-е полугодие 2026 +29% (до 24,8 млрд ₽).'},
+  {match: n => n.includes('Золото'), text: 'Фонд повторяет цену золота в рублях: пай растёт, когда дорожает золото или слабеет рубль. Классическая защитная позиция.'},
+];
+
+function drawMoversNotes(){
+  const withChange = DATA.holdings.filter(h=>h.change_pct!=null);
+  const sorted = withChange.slice().sort((a,b)=>b.change_pct-a.change_pct);
+  const up = sorted.slice(0,6).filter(h=>h.change_pct>=0);
+  const down = sorted.slice(-6).reverse().filter(h=>h.change_pct<0);
+  const fmtPrice = n => n==null ? '—' : n.toLocaleString('ru-RU',{maximumFractionDigits:2}) + ' ₽';
+  const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const render = list => list.map(h=>{
+    const note = MOVER_NOTES.find(m=>m.match(h.name));
+    return `<div class="mover-note">
+      <div class="mover-note-head"><b>${esc(h.name)}</b><span class="${h.change_pct>=0?'up':'down'}">${fmtPct(h.change_pct,0)}</span></div>
+      <div class="muted">средняя цена покупки ${fmtPrice(h.avg_price)} → сейчас ${fmtPrice(h.price)} · позиция ${fmtRubShort(h.value||0)}</div>
+      <p>${note ? note.text : 'Отдельного объяснения нет — движение в рамках рынка.'}</p>
+    </div>`;
+  }).join('') || '<p class="muted">Нет позиций</p>';
+  document.getElementById('moversNotesUp').innerHTML = render(up);
+  document.getElementById('moversNotesDown').innerHTML = render(down);
+}
+
+function drawAll(){ drawKpis(); drawCapChart(); drawDonut(); drawSectors(); drawMovers(); drawMoversNotes(); drawAccountFlows(); renderTable(); }
 drawAll();
 if(window.matchMedia){ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawAll); }
 </script>

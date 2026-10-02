@@ -56,7 +56,7 @@ $pageData = ['flows' => $flows];
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Доходы и расходы — дашборд</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=PT+Serif:wght@400;700&family=Manrope:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="assets/style.css?v=5">
+<link rel="stylesheet" href="assets/style.css?v=6">
 </head>
 <body>
 <?php render_nav('flows.php'); ?>
