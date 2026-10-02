@@ -137,6 +137,26 @@ if ($latestReport) {
 
 $capital = array_map(fn($r) => ['date' => $r['report_date'], 'value' => (float)$r['total_value']], $reports);
 
+// Для сводного счёта: на даты, где загружены только отчёты по отдельным счетам, точка = сумма
+// последних известных значений каждого счёта (если к этой дате известны все счета).
+if ($selectedAccount !== null && mb_stripos($selectedAccount, 'всем') !== false && $individualAccounts) {
+    $byDate = [];
+    foreach ($capital as $c) $byDate[$c['date']] = $c['value'];
+    $individualReports = array_values(array_filter($allReports, fn($r) => in_array($r['account_number'], $individualAccounts, true)));
+    usort($individualReports, fn($a, $b) => $a['report_date'] <=> $b['report_date']);
+    $lastByAccount = [];
+    foreach ($individualReports as $i => $r) {
+        $lastByAccount[$r['account_number']] = (float)$r['total_value'];
+        $nextDate = $individualReports[$i + 1]['report_date'] ?? null;
+        if ($nextDate === $r['report_date']) continue;
+        if (isset($byDate[$r['report_date']]) || count($lastByAccount) < count($individualAccounts)) continue;
+        $byDate[$r['report_date']] = array_sum($lastByAccount);
+    }
+    ksort($byDate);
+    $capital = [];
+    foreach ($byDate as $d => $v) $capital[] = ['date' => $d, 'value' => $v];
+}
+
 $categoryColors = [
     'Акции' => '#2a78d6', 'Фонды' => '#eb6834', 'Облигации' => '#1baf7a',
     'Еврооблигации' => '#4a3aa7', 'ПАИ' => '#c9962f', 'Денежные средства' => '#898781', 'Прочее' => '#898781',
