@@ -143,7 +143,6 @@ function metric_chips(string $group, array $e, ?array $m): array
         if (isset($m['ltv_pct']) && $m['ltv_pct'] !== null) $c[] = ['Долг (LTV)', num($m['ltv_pct'], 0) . '%', 'доля долга в активах', $m['ltv_pct'] > 40 ? 'warn' : ''];
         if (!empty($m['wault_years'])) $c[] = ['Срок аренды', num($m['wault_years']) . ' г.', 'оценка по срокам договоров', $m['wault_years'] < 3 ? 'warn' : ''];
         if (!empty($m['occupancy_pct'])) $c[] = ['Заполняемость', num($m['occupancy_pct'], 0) . '%', '', $m['occupancy_pct'] < 90 ? 'warn' : ''];
-        if (!empty($m['indexation'])) $c[] = ['Индексация', $m['indexation'], '', ''];
         if (!empty($m['fee_pct'])) $c[] = ['Комиссии', num($m['fee_pct'], 2) . '%', 'в год от СЧА', ''];
     } elseif ($group === 'stocks') {
         if (!empty($m['pe'])) $c[] = ['P/E', num($m['pe']), $m['pe_basis'] ?? '', ''];
@@ -164,8 +163,6 @@ function metric_chips(string $group, array $e, ?array $m): array
             $c[] = ['Погашение', ru_date($m['maturity']), $days >= 0 ? "через $days дн." : 'погашена', $days >= 0 && $days <= 120 ? 'warn' : ''];
         }
         if (!empty($m['offer_date'])) $c[] = ['Оферта', ru_date($m['offer_date']), '', 'warn'];
-        if (!empty($m['rating'])) $c[] = ['Рейтинг', $m['rating'], '', ''];
-        if (!empty($m['currency'])) $c[] = ['Валюта', $m['currency'], 'рублёвая стоимость зависит от курса', ''];
     }
     return $c;
 }
@@ -177,7 +174,7 @@ function metric_chips(string $group, array $e, ?array $m): array
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Дайджест портфеля</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=PT+Serif:wght@400;700&family=Manrope:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="assets/style.css?v=8">
+<link rel="stylesheet" href="assets/style.css?v=9">
 </head>
 <body>
 <?php render_nav('digest.php'); ?>
@@ -220,43 +217,62 @@ function metric_chips(string $group, array $e, ?array $m): array
     </div>
     <p class="hint"><?= h($s['intro']) ?></p>
 
-    <div class="digest-grid">
-    <?php foreach ($list as $e): ?>
-        <div class="mover-note">
-            <div class="mover-note-head">
-                <b><?= h($e['name']) ?></b>
-                <?php if ($e['vs_avg'] !== null): ?><span class="<?= $e['vs_avg'] >= 0 ? 'up' : 'down' ?>"><?= pct($e['vs_avg']) ?></span><?php endif; ?>
-            </div>
-            <div class="muted">
-                позиция <?= rub_short($e['value']) ?><?= $e['share'] !== null ? ' (' . number_format($e['share'] * 100, 1, ',', '') . '%)' : '' ?>
-                <?php if ($e['avg'] && $e['price']): ?> · покупка <?= rub($e['avg'], $e['avg'] < 100 ? 2 : 0) ?> → сейчас <?= rub($e['price'], $e['price'] < 100 ? 2 : 0) ?><?php endif; ?>
-                <?php if ($e['payouts'] > 0): ?> · <?= h($s['payoutLabel']) ?> <?= rub_short($e['payouts']) ?><?php endif; ?>
-            </div>
-            <?php $chips = metric_chips($key, $e, $e['note']['metrics'] ?? null); if ($chips): ?>
-                <div class="metric-chips">
-                <?php foreach ($chips as [$label, $val, $sub, $cls]): ?>
-                    <div class="metric-chip <?= $cls ?>"><span><?= h($label) ?></span><b><?= h($val) ?></b><?php if ($sub): ?><small><?= h($sub) ?></small><?php endif; ?></div>
-                <?php endforeach; ?>
+    <div class="dg-list">
+    <?php foreach ($list as $e):
+        $m = $e['note']['metrics'] ?? null;
+        $stats = metric_chips($key, $e, $m);
+        $textRows = [];
+        if ($e['note']) {
+            foreach ($s['fields'] as $f => $label) {
+                if (!empty($e['note'][$f])) $textRows[] = [$label, $e['note'][$f]];
+            }
+        }
+        if ($key === 'funds' && !empty($m['indexation'])) array_splice($textRows, 1, 0, [['Индексация', $m['indexation']]]);
+        if ($key === 'bonds' && !empty($m['rating'])) array_splice($textRows, 1, 0, [['Рейтинг', $m['rating']]]);
+    ?>
+        <article class="dg-item">
+            <div class="dg-side">
+                <div class="dg-title">
+                    <h3><?= h($e['name']) ?></h3>
+                    <?php if ($key === 'bonds' && !empty($m['currency'])): ?><span class="dg-tag"><?= h($m['currency']) ?></span><?php endif; ?>
+                    <?php if ($e['vs_avg'] !== null): ?><span class="dg-pct <?= $e['vs_avg'] >= 0 ? 'up' : 'down' ?>"><?= pct($e['vs_avg']) ?></span><?php endif; ?>
                 </div>
-                <?php if (!empty($e['note']['metrics']['as_of_note'])): ?><p class="metric-note"><?= h($e['note']['metrics']['as_of_note']) ?></p><?php endif; ?>
-            <?php endif; ?>
-            <?php if ($e['note']): ?>
-                <dl class="digest-note">
-                <?php foreach ($s['fields'] as $f => $label): if (empty($e['note'][$f])) continue; ?>
-                    <dt><?= h($label) ?></dt><dd><?= h($e['note'][$f]) ?></dd>
-                <?php endforeach; ?>
-                </dl>
-                <?php if (!empty($e['note']['sources'])): ?>
-                    <div class="digest-sources">
-                    <?php foreach (array_slice($e['note']['sources'], 0, 3) as $i => $url): ?>
-                        <a href="<?= h($url) ?>" target="_blank" rel="noopener noreferrer"><?= h(parse_url($url, PHP_URL_HOST) ?: 'источник') ?></a>
-                    <?php endforeach; ?>
+                <div class="dg-meta">
+                    <span><b><?= rub_short($e['value']) ?></b><?= $e['share'] !== null ? ' · ' . number_format($e['share'] * 100, 1, ',', '') . '% портфеля' : '' ?></span>
+                    <?php if ($e['avg'] && $e['price']): ?><span>покупка <?= rub($e['avg'], $e['avg'] < 100 ? 2 : 0) ?> → <?= rub($e['price'], $e['price'] < 100 ? 2 : 0) ?></span><?php endif; ?>
+                    <?php if ($e['payouts'] > 0): ?><span><?= h($s['payoutLabel']) ?> <?= rub_short($e['payouts']) ?></span><?php endif; ?>
+                </div>
+                <?php if ($stats): ?>
+                <div class="dg-stats">
+                    <?php foreach ($stats as [$label, $val, $sub, $cls]): ?>
+                    <div class="dg-stat <?= $cls ?>" title="<?= h($sub) ?>">
+                        <span><?= h($label) ?></span>
+                        <b><?= h($val) ?></b>
+                        <?php if ($sub): ?><small><?= h($sub) ?></small><?php endif; ?>
                     </div>
+                    <?php endforeach; ?>
+                </div>
                 <?php endif; ?>
-            <?php else: ?>
+            </div>
+            <div class="dg-body">
+                <?php if ($textRows): ?>
+                <dl>
+                    <?php foreach ($textRows as [$label, $text]): ?>
+                    <dt><?= h($label) ?></dt><dd><?= h($text) ?></dd>
+                    <?php endforeach; ?>
+                </dl>
+                <?php else: ?>
                 <p class="muted">Справки пока нет — новая позиция. Попросите обновить дайджест.</p>
-            <?php endif; ?>
-        </div>
+                <?php endif; ?>
+                <?php $srcs = array_slice(array_unique(array_merge($e['note']['sources'] ?? [], $m['sources'] ?? [])), 0, 4);
+                      if ($srcs || !empty($m['as_of_note'])): ?>
+                <footer class="dg-foot">
+                    <?php if (!empty($m['as_of_note'])): ?><span><?= h($m['as_of_note']) ?></span><?php endif; ?>
+                    <?php foreach ($srcs as $url): ?><a href="<?= h($url) ?>" target="_blank" rel="noopener noreferrer"><?= h(preg_replace('/^www\./', '', parse_url($url, PHP_URL_HOST) ?: 'источник')) ?></a><?php endforeach; ?>
+                </footer>
+                <?php endif; ?>
+            </div>
+        </article>
     <?php endforeach; ?>
     </div>
 </section>
