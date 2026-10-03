@@ -112,6 +112,63 @@ function rub_short($n) {
 }
 function pct($x, $dec = 0) { return ($x >= 0 ? '+' : '') . number_format($x * 100, $dec, ',', ' ') . '%'; }
 function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES); }
+function num($x, $dec = 1) { return number_format((float)$x, $dec, ',', ' '); }
+function ru_date($iso) {
+    if (!$iso) return null;
+    $p = explode('-', $iso);
+    return count($p) === 3 ? "$p[2].$p[1].$p[0]" : (count($p) === 2 ? "$p[1].$p[0]" : $iso);
+}
+
+// Плашки ключевых показателей: [подпись, значение, пояснение, класс(up|down|warn|'')]
+function metric_chips(string $group, array $e, ?array $m): array
+{
+    if (!$m) return [];
+    $c = [];
+    $price = $e['price'];
+    if ($group === 'funds') {
+        $prem = !empty($m['nav_per_unit']) && $price ? $price / $m['nav_per_unit'] - 1 : null;
+        if ($prem !== null && abs($prem) > 1) {
+            $c[] = ['Цена / СЧА', 'не сравнить', 'СЧА ' . rub($m['nav_per_unit']) . ' на пай не сходится с ценой в отчёте — проверьте вручную', 'warn'];
+        } elseif ($prem !== null) {
+            $c[] = [$prem >= 0 ? 'Премия к СЧА' : 'Дисконт к СЧА', pct($prem), 'СЧА ' . rub($m['nav_per_unit']) . ' на пай' . (!empty($m['nav_date']) ? ', ' . ru_date($m['nav_date']) : ''),
+                    $prem > 0.15 ? 'down' : ($prem < -0.05 ? 'up' : '')];
+        }
+        $p12 = $m['payout_12m'] ?? null;
+        if ($p12 && $price) {
+            $sub = $e['avg'] ? num($p12 / $e['avg'] * 100) . '% к вашей цене' : '';
+            $c[] = ['Выплаты за 12 мес', num($p12 / $price * 100) . '%', trim('к текущей цене · ' . $sub, ' ·'), ''];
+        } elseif (!empty($m['last_payout'])) {
+            $c[] = ['Последняя выплата', rub($m['last_payout'], 2), $m['payout_frequency'] ?? '', ''];
+        }
+        if (isset($m['ltv_pct']) && $m['ltv_pct'] !== null) $c[] = ['Долг (LTV)', num($m['ltv_pct'], 0) . '%', 'доля долга в активах', $m['ltv_pct'] > 40 ? 'warn' : ''];
+        if (!empty($m['wault_years'])) $c[] = ['Срок аренды', num($m['wault_years']) . ' г.', 'оценка по срокам договоров', $m['wault_years'] < 3 ? 'warn' : ''];
+        if (!empty($m['occupancy_pct'])) $c[] = ['Заполняемость', num($m['occupancy_pct'], 0) . '%', '', $m['occupancy_pct'] < 90 ? 'warn' : ''];
+        if (!empty($m['indexation'])) $c[] = ['Индексация', $m['indexation'], '', ''];
+        if (!empty($m['fee_pct'])) $c[] = ['Комиссии', num($m['fee_pct'], 2) . '%', 'в год от СЧА', ''];
+    } elseif ($group === 'stocks') {
+        if (!empty($m['pe'])) $c[] = ['P/E', num($m['pe']), $m['pe_basis'] ?? '', ''];
+        if (isset($m['div_yield_pct']) && $m['div_yield_pct'] !== null) $c[] = ['Дивдоходность', num($m['div_yield_pct']) . '%', 'прогноз на 12 мес', $m['div_yield_pct'] >= 10 ? 'up' : ''];
+        $cost = $e['avg'] && $e['qty'] ? $e['avg'] * $e['qty'] : 0;
+        if ($cost > 0 && $e['payouts'] > 0) $c[] = ['Ваша дивдоходность', num($e['payouts'] / $cost * 100) . '%', 'выплаты в 2026 к цене покупки', ''];
+        if (isset($m['net_debt_ebitda']) && $m['net_debt_ebitda'] !== null) $c[] = ['Долг/EBITDA', num($m['net_debt_ebitda']), $m['net_debt_ebitda'] < 0 ? 'чистые деньги' : 'чистый долг', $m['net_debt_ebitda'] > 2.5 ? 'warn' : ''];
+        elseif (!empty($m['roe_pct'])) $c[] = ['ROE', num($m['roe_pct'], 0) . '%', 'рентабельность капитала', ''];
+        $nd = $m['next_dividend'] ?? null;
+        if ($nd && ($nd['status'] ?? 'нет') !== 'нет' && !empty($nd['amount'])) {
+            $c[] = ['Ближайший дивиденд', rub($nd['amount'], 2), trim(($nd['status'] ?? '') . (!empty($nd['record_date']) ? ', отсечка ' . ru_date($nd['record_date']) : '')), 'up'];
+        }
+    } else {
+        if (!empty($m['ytm_pct'])) $c[] = ['Доходность к погашению', num($m['ytm_pct']) . '%', !empty($m['ytm_date']) ? 'на ' . ru_date($m['ytm_date']) : '', ''];
+        if (!empty($m['coupon_pct'])) $c[] = ['Купон', num($m['coupon_pct'], 2) . '%', !empty($m['coupon_freq_per_year']) ? (int)$m['coupon_freq_per_year'] . ' раз в год' : '', ''];
+        if (!empty($m['maturity'])) {
+            $days = (int)floor((strtotime($m['maturity']) - time()) / 86400);
+            $c[] = ['Погашение', ru_date($m['maturity']), $days >= 0 ? "через $days дн." : 'погашена', $days >= 0 && $days <= 120 ? 'warn' : ''];
+        }
+        if (!empty($m['offer_date'])) $c[] = ['Оферта', ru_date($m['offer_date']), '', 'warn'];
+        if (!empty($m['rating'])) $c[] = ['Рейтинг', $m['rating'], '', ''];
+        if (!empty($m['currency'])) $c[] = ['Валюта', $m['currency'], 'рублёвая стоимость зависит от курса', ''];
+    }
+    return $c;
+}
 ?>
 <!doctype html>
 <html lang="ru">
@@ -120,7 +177,7 @@ function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES); }
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Дайджест портфеля</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=PT+Serif:wght@400;700&family=Manrope:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="assets/style.css?v=7">
+<link rel="stylesheet" href="assets/style.css?v=8">
 </head>
 <body>
 <?php render_nav('digest.php'); ?>
@@ -175,6 +232,14 @@ function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES); }
                 <?php if ($e['avg'] && $e['price']): ?> · покупка <?= rub($e['avg'], $e['avg'] < 100 ? 2 : 0) ?> → сейчас <?= rub($e['price'], $e['price'] < 100 ? 2 : 0) ?><?php endif; ?>
                 <?php if ($e['payouts'] > 0): ?> · <?= h($s['payoutLabel']) ?> <?= rub_short($e['payouts']) ?><?php endif; ?>
             </div>
+            <?php $chips = metric_chips($key, $e, $e['note']['metrics'] ?? null); if ($chips): ?>
+                <div class="metric-chips">
+                <?php foreach ($chips as [$label, $val, $sub, $cls]): ?>
+                    <div class="metric-chip <?= $cls ?>"><span><?= h($label) ?></span><b><?= h($val) ?></b><?php if ($sub): ?><small><?= h($sub) ?></small><?php endif; ?></div>
+                <?php endforeach; ?>
+                </div>
+                <?php if (!empty($e['note']['metrics']['as_of_note'])): ?><p class="metric-note"><?= h($e['note']['metrics']['as_of_note']) ?></p><?php endif; ?>
+            <?php endif; ?>
             <?php if ($e['note']): ?>
                 <dl class="digest-note">
                 <?php foreach ($s['fields'] as $f => $label): if (empty($e['note'][$f])) continue; ?>
