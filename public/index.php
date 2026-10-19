@@ -173,7 +173,40 @@ $categoryColors = [
     'Еврооблигации' => '#4a3aa7', 'ПАИ' => '#c9962f', 'Денежные средства' => '#898781', 'Прочее' => '#898781',
 ];
 
-$tableHoldings = array_map(fn($h) => [
+// Текущая доходность выплат: выплаты за 12 мес на бумагу (из справок дайджеста) к цене из отчёта.
+$digestNotes = require APP_ROOT . '/includes/digest_notes.php';
+$yieldGroups = ['Акции' => 'stocks', 'Облигации' => 'bonds', 'Еврооблигации' => 'bonds'];
+$freqPerYear = ['ежемесячно' => 12, 'ежеквартально' => 4, 'раз в полгода' => 2, 'дважды в год' => 2, 'раз в год' => 1, 'ежегодно' => 1];
+function payout_yield(array $h, array $notes, array $groups, array $freqs): array
+{
+    $m = $notes[$groups[$h['category']] ?? 'funds'][$h['name']]['metrics'] ?? null;
+    $price = $h['current_price'] !== null ? (float)$h['current_price'] : 0;
+    $avg = $h['avg_price'] !== null ? (float)$h['avg_price'] : 0;
+    if (!$m || $price <= 0) return [null, null, false];
+    $group = $groups[$h['category']] ?? 'funds';
+    if ($group === 'bonds') {
+        if (empty($m['coupon_pct'])) return [null, null, false];
+        $cur = !empty($m['price_pct']) ? $m['coupon_pct'] / $m['price_pct'] : $m['coupon_pct'] / 100;
+        return [$cur, $avg > 0 ? $m['coupon_pct'] / 100 * $price / $avg : null, false];
+    }
+    $annual = $group === 'stocks' ? ($m['dividends_12m'] ?? null) : ($m['payout_12m'] ?? null);
+    $estimated = false;
+    if ($annual === null && !empty($m['last_payout'])) {
+        $f = mb_strtolower($m['payout_frequency'] ?? '');
+        foreach ($freqs as $word => $n) {
+            if (mb_strpos($f, $word) !== false) { $annual = $m['last_payout'] * $n; $estimated = true; break; }
+        }
+    }
+    if ($annual === null) return [null, null, false];
+    return [$annual / $price, $avg > 0 ? $annual / $avg : null, $estimated];
+}
+
+$tableHoldings = array_map(function ($h) use ($digestNotes, $yieldGroups, $freqPerYear) {
+    [$yield, $yieldCost, $yieldEst] = payout_yield($h, $digestNotes, $yieldGroups, $freqPerYear);
+    return [
+    'yield' => $yield,
+    'yield_cost' => $yieldCost,
+    'yield_est' => $yieldEst,
     'name' => $h['name'],
     'category' => $h['category'] ?: '—',
     'qty' => $h['quantity'] !== null ? (float)$h['quantity'] : null,
@@ -184,7 +217,8 @@ $tableHoldings = array_map(fn($h) => [
         : null,
     'value' => $h['current_value'] !== null ? (float)$h['current_value'] : null,
     'share_pct' => $h['share_pct'] !== null ? (float)$h['share_pct'] / 100 : null,
-], $holdings);
+    ];
+}, $holdings);
 
 $pageData = [
     'account' => $selectedAccount,
@@ -303,6 +337,7 @@ $pageData = [
                     <th class="sortable num" data-k="price">Цена</th>
                     <th class="sortable num" data-k="avg_price">Ср. цена</th>
                     <th class="sortable num" data-k="change_pct">Изм., %</th>
+                    <th class="sortable num" data-k="yield" title="Выплаты за последние 12 мес к текущей цене; ниже — к вашей средней цене покупки. Облигации — купон к цене">Доходн., %</th>
                     <th class="sortable num" data-k="value">Стоимость</th>
                     <th class="sortable num" data-k="share_pct">Доля</th>
                 </tr>
@@ -628,6 +663,9 @@ function renderTable(){
       <td class="num">${h.price!=null? h.price.toLocaleString('ru-RU',{maximumFractionDigits:2}) : '—'}</td>
       <td class="num" style="color:var(--text-secondary);">${h.avg_price!=null? h.avg_price.toLocaleString('ru-RU',{maximumFractionDigits:2}) : '—'}</td>
       <td class="num" style="color:${h.change_pct==null?'var(--muted)':(h.change_pct>=0?'var(--good)':'var(--bad)')}; font-weight:700;">${h.change_pct!=null? fmtPct(h.change_pct,1) : '—'}</td>
+      <td class="num" title="${h.yield_est?'оценка по последней выплате × частоту':''}">${h.yield!=null
+        ? `<b>${h.yield_est?'≈':''}${(h.yield*100).toFixed(1)}%</b>${h.yield_cost!=null?`<div class="muted" style="font-size:11px;">${(h.yield_cost*100).toFixed(1)}% к покупке</div>`:''}`
+        : '<span style="color:var(--muted)">—</span>'}</td>
       <td class="num">${h.value!=null? fmtRub(h.value) : '—'}</td>
       <td class="num">${h.share_pct!=null? (h.share_pct*100).toFixed(2)+'%' : '—'}</td>
     </tr>`).join('');
