@@ -4,6 +4,7 @@ require_once APP_ROOT . '/includes/auth.php';
 require_login();
 require_once APP_ROOT . '/includes/nav.php';
 require_once APP_ROOT . '/includes/db.php';
+require_once APP_ROOT . '/includes/page_data.php';
 
 function fmt($n, $suffix = '')
 {
@@ -20,223 +21,195 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delet
     exit;
 }
 
-$allReports = $pdo->query('SELECT * FROM reports ORDER BY report_date DESC')->fetchAll();
-$accounts = array_values(array_unique(array_map(fn($r) => $r['account_number'], $allReports)));
-sort($accounts);
+$ctx = build_page_data($_GET['account'] ?? null);
+$pageData = $ctx['data'];
+$allReports = $ctx['allReports'];
+$accounts = $ctx['accounts'];
+$selectedAccount = $ctx['selectedAccount'];
+$recentDividends = $ctx['recentDividends'];
 
-$selectedAccount = $_GET['account'] ?? null;
-if ($selectedAccount === null || !in_array($selectedAccount, $accounts, true)) {
-    $preferred = array_filter($accounts, fn($a) => mb_stripos($a, 'всем') !== false);
-    $selectedAccount = $preferred ? reset($preferred) : ($accounts[0] ?? null);
-}
-
-$reports = array_values(array_filter($allReports, fn($r) => $r['account_number'] === $selectedAccount));
-usort($reports, fn($a, $b) => $a['report_date'] <=> $b['report_date']);
-$latestReport = end($reports) ?: null;
-
-$ruMonths = ['01' => 'Янв', '02' => 'Фев', '03' => 'Мар', '04' => 'Апр', '05' => 'Май', '06' => 'Июн',
-             '07' => 'Июл', '08' => 'Авг', '09' => 'Сен', '10' => 'Окт', '11' => 'Ноя', '12' => 'Дек'];
-
-// Ежемесячный денежный поток по всем счетам сразу (без сводного "по всем счетам", чтобы не задваивать)
-$individualAccounts = array_values(array_filter($accounts, fn($a) => mb_stripos($a, 'всем') === false));
-$latestReportIdByAccount = [];
-$latestDateByAccount = [];
-foreach ($individualAccounts as $acc) {
-    $accReports = array_values(array_filter($allReports, fn($r) => $r['account_number'] === $acc));
-    usort($accReports, fn($a, $b) => $b['report_date'] <=> $a['report_date']);
-    if ($accReports) {
-        $latestReportIdByAccount[$acc] = $accReports[0]['id'];
-        $latestDateByAccount[$acc] = $accReports[0]['report_date'];
-    }
-}
-$accountMonthly = [];
-if ($latestReportIdByAccount) {
-    $ids = array_values($latestReportIdByAccount);
-    $placeholders = implode(',', array_fill(0, count($ids), '?'));
-    $stmt = $pdo->prepare(
-        "SELECT report_id, DATE_FORMAT(payment_date, '%Y-%m') ym, SUM(amount_rub) total
-         FROM dividends WHERE report_id IN ($placeholders) GROUP BY report_id, ym"
-    );
-    $stmt->execute($ids);
-    $reportIdToAccount = array_flip($latestReportIdByAccount);
-    foreach ($stmt->fetchAll() as $row) {
-        $acc = $reportIdToAccount[$row['report_id']];
-        $accountMonthly[$row['ym']][$acc] = (float)$row['total'];
-    }
-}
-ksort($accountMonthly);
-$accountFlowSeries = [];
-foreach ($accountMonthly as $ym => $vals) {
-    [$y, $m] = explode('-', $ym);
-    $row = ['month' => $ruMonths[$m] . ' ' . substr($y, 2)];
-    foreach ($individualAccounts as $acc) {
-        $row[$acc] = $vals[$acc] ?? 0;
-    }
-    $accountFlowSeries[] = $row;
-}
-$accountColors = [];
-$palette = ['#2a78d6', '#eb6834', '#1baf7a', '#4a3aa7', '#c9962f', '#d03b3b', '#0e9aa7', '#8e44ad'];
-foreach ($individualAccounts as $i => $acc) {
-    $accountColors[$acc] = $palette[$i % count($palette)];
-}
-
-$holdings = [];
-$categoryAlloc = [];
-$sectorAlloc = [];
-$fees = null;
-$divTotals = ['dividend' => 0, 'coupon' => 0];
-
-if ($latestReport) {
-    $reportId = $latestReport['id'];
-
-    $stmt = $pdo->prepare("SELECT * FROM holdings WHERE report_id = ? AND confidence = 'high' ORDER BY current_value DESC");
-    $stmt->execute([$reportId]);
-    $holdings = $stmt->fetchAll();
-
-    $stmt = $pdo->prepare('SELECT * FROM category_totals WHERE report_id = ?');
-    $stmt->execute([$reportId]);
-    $cats = $stmt->fetchAll();
-    $catSum = array_sum(array_map(fn($c) => max(0, (float)$c['total_value']), $cats));
-    foreach ($cats as $c) {
-        $v = max(0, (float)$c['total_value']);
-        $categoryAlloc[] = [
-            'name' => $c['category'] ?: 'Прочее',
-            'value' => $v,
-            'pct' => $catSum > 0 ? $v / $catSum : 0,
-        ];
-    }
-
-    $sectorSums = [];
-    $sectorTotal = 0;
-    foreach ($holdings as $h) {
-        if ($h['current_value'] === null) continue;
-        $sector = $h['industry'] ?: 'Прочее';
-        $sectorSums[$sector] = ($sectorSums[$sector] ?? 0) + (float)$h['current_value'];
-        $sectorTotal += (float)$h['current_value'];
-    }
-    arsort($sectorSums);
-    foreach ($sectorSums as $name => $v) {
-        $sectorAlloc[] = ['name' => $name, 'pct' => $sectorTotal > 0 ? $v / $sectorTotal : 0];
-    }
-
-    $stmt = $pdo->prepare('SELECT * FROM fees WHERE report_id = ?');
-    $stmt->execute([$reportId]);
-    $fees = $stmt->fetch() ?: null;
-
-}
-
-// Выплаты для сводного счёта: если по всем отдельным счетам есть отчёты свежее сводного — берём их.
-$divReportIds = $latestReport ? [$latestReport['id']] : [];
-$isAggregate = $selectedAccount !== null && mb_stripos($selectedAccount, 'всем') !== false;
-if ($isAggregate && $individualAccounts && count($latestDateByAccount) === count($individualAccounts)
-    && (!$latestReport || min($latestDateByAccount) > $latestReport['report_date'])) {
-    $divReportIds = array_values($latestReportIdByAccount);
-}
-
-$recentDividends = [];
-if ($divReportIds) {
-    $placeholders = implode(',', array_fill(0, count($divReportIds), '?'));
-    $stmt = $pdo->prepare("SELECT kind, SUM(amount_rub) total FROM dividends WHERE report_id IN ($placeholders) GROUP BY kind");
-    $stmt->execute($divReportIds);
-    foreach ($stmt->fetchAll() as $row) {
-        $divTotals[$row['kind']] = (float)$row['total'];
-    }
-    $stmt = $pdo->prepare("SELECT * FROM dividends WHERE report_id IN ($placeholders) ORDER BY payment_date DESC LIMIT 30");
-    $stmt->execute($divReportIds);
-    $recentDividends = $stmt->fetchAll();
-}
-
-$capital = array_map(fn($r) => ['date' => $r['report_date'], 'value' => (float)$r['total_value']], $reports);
-
-// Для сводного счёта: на даты, где загружены только отчёты по отдельным счетам, точка = сумма
-// последних известных значений каждого счёта (если к этой дате известны все счета).
-if ($selectedAccount !== null && mb_stripos($selectedAccount, 'всем') !== false && $individualAccounts) {
-    $byDate = [];
-    foreach ($capital as $c) $byDate[$c['date']] = $c['value'];
-    $individualReports = array_values(array_filter($allReports, fn($r) => in_array($r['account_number'], $individualAccounts, true)));
-    usort($individualReports, fn($a, $b) => $a['report_date'] <=> $b['report_date']);
-    $lastByAccount = [];
-    foreach ($individualReports as $i => $r) {
-        $lastByAccount[$r['account_number']] = (float)$r['total_value'];
-        $nextDate = $individualReports[$i + 1]['report_date'] ?? null;
-        if ($nextDate === $r['report_date']) continue;
-        if (isset($byDate[$r['report_date']]) || count($lastByAccount) < count($individualAccounts)) continue;
-        $byDate[$r['report_date']] = array_sum($lastByAccount);
-    }
-    ksort($byDate);
-    $capital = [];
-    foreach ($byDate as $d => $v) $capital[] = ['date' => $d, 'value' => $v];
-}
-
-$categoryColors = [
-    'Акции' => '#2a78d6', 'Фонды' => '#eb6834', 'Облигации' => '#1baf7a',
-    'Еврооблигации' => '#4a3aa7', 'ПАИ' => '#c9962f', 'Денежные средства' => '#898781', 'Прочее' => '#898781',
+/**
+ * Рейтинг позиций: буква, балл и разбор берутся из книг теми же данными, что
+ * на страницах «Акции» (includes/stock_ratings.php) и «Фонды» (market_rows()).
+ * page_data.php отдаёт рейтинг только фондам из RATING_MARKET_MAP, поэтому акции
+ * и остальные позиции получают его здесь. Если книга недоступна — карта пустая,
+ * в таблице честный прочерк, страница работает как раньше.
+ *
+ * stock_rows() здесь не вызывается: он через stock_portfolio() вызывает
+ * build_page_data() второй раз за запрос, а в page_data.php функция payout_yield()
+ * объявлена внутри build_page_data — повторный вызов падает с «Cannot redeclare».
+ * Книга акций уже содержит посчитанные букву, балл, книгу, множитель и потенциал,
+ * так что читаем её напрямую (это те же числа, что отдаёт stock_rows()).
+ */
+$ratingMap = [];
+$ratingCriteria = ['stock' => [], 'fund' => []];
+$ratingSummary = [
+    'total' => count($pageData['holdings']),
+    'live' => 0,
+    'rated' => 0,
+    'by_grade' => ['A' => 0, 'B' => 0, 'C' => 0, 'D' => 0],
+    'classes' => [],
 ];
+try {
+    require_once APP_ROOT . '/includes/stock_data.php';
+    require_once APP_ROOT . '/includes/market_data.php';
+    require_once APP_ROOT . '/includes/price_notes.php';
+    $stockUni = require APP_ROOT . '/includes/stock_universe.php';
+    $fundRows = market_rows();
+    $ratingCriteria['fund'] = $fundRows['criteria'] ?? [];
+    $ratingCriteria['stock'] = array_map(
+        fn($name, $weight) => ['name' => $name, 'weight' => $weight],
+        STOCK_CRITERIA,
+        STOCK_WEIGHTS
+    );
+    $stockBook = require APP_ROOT . '/includes/stock_ratings.php';
+    unset($stockBook['__meta']);
 
-// Текущая доходность выплат: выплаты за 12 мес на бумагу (из справок дайджеста) к цене из отчёта.
-$digestNotes = require APP_ROOT . '/includes/digest_notes.php';
-$yieldGroups = ['Акции' => 'stocks', 'Облигации' => 'bonds', 'Еврооблигации' => 'bonds'];
-$freqPerYear = ['ежемесячно' => 12, 'ежеквартально' => 4, 'раз в полгода' => 2, 'дважды в год' => 2, 'раз в год' => 1, 'ежегодно' => 1];
-function payout_yield(array $h, array $notes, array $groups, array $freqs): array
-{
-    $m = $notes[$groups[$h['category']] ?? 'funds'][$h['name']]['metrics'] ?? null;
-    $price = $h['current_price'] !== null ? (float)$h['current_price'] : 0;
-    $avg = $h['avg_price'] !== null ? (float)$h['avg_price'] : 0;
-    if (!$m || $price <= 0) return [null, null, false];
-    $group = $groups[$h['category']] ?? 'funds';
-    if ($group === 'bonds') {
-        if (empty($m['coupon_pct'])) return [null, null, false];
-        $cur = !empty($m['price_pct']) ? $m['coupon_pct'] / $m['price_pct'] : $m['coupon_pct'] / 100;
-        return [$cur, $avg > 0 ? $m['coupon_pct'] / 100 * $price / $avg : null, false];
-    }
-    $annual = $group === 'stocks' ? ($m['dividends_12m'] ?? null) : ($m['payout_12m'] ?? null);
-    $estimated = false;
-    if ($annual === null && !empty($m['last_payout'])) {
-        $f = mb_strtolower($m['payout_frequency'] ?? '');
-        foreach ($freqs as $word => $n) {
-            if (mb_strpos($f, $word) !== false) { $annual = $m['last_payout'] * $n; $estimated = true; break; }
+    $fundByIsin = [];
+    foreach (array_merge($fundRows['exchange'] ?? [], $fundRows['closed'] ?? []) as $f) {
+        $id = (string)($f['id'] ?? $f['isin'] ?? '');
+        if ($id !== '') {
+            $fundByIsin[$id] = $f;
         }
     }
-    if ($annual === null) return [null, null, false];
-    return [$annual / $price, $avg > 0 ? $annual / $avg : null, $estimated];
+
+    foreach ($pageData['holdings'] as $h) {
+        $name = (string)$h['name'];
+        $key = (string)$h['category'] . '|' . $name;
+        $ticker = STOCK_PORTFOLIO_NAMES[$name] ?? null;
+        $isin = $ticker === null ? (RATING_MARKET_MAP[$name] ?? null) : null;
+        $entry = null;
+        if ($ticker !== null && isset($stockBook[$ticker])) {
+            $b = $stockBook[$ticker];
+            $per = is_array($b['per_share'] ?? null) ? $b['per_share'] : [];
+            $marksEff = (!empty($b['normalized']) && !empty($b['marks_norm'])) ? $b['marks_norm'] : ($b['marks'] ?? []);
+            if (($b['score_quality'] ?? null) !== null && ($b['grade'] ?? null) !== null) {
+                $entry = [
+                    'src' => 'stock',
+                    'grade' => (string)$b['grade'],
+                    'grade_composite' => (string)($b['grade_composite'] ?? ''),
+                    'score' => round((float)$b['score_quality'], 2),
+                    'score_composite' => isset($b['score']) ? round((float)$b['score'], 2) : null,
+                    'price' => isset($b['price_score']) ? round((float)$b['price_score'], 2) : null,
+                    'price_label' => (string)($b['price_label'] ?? ''),
+                    'score_raw' => isset($b['score_raw']) ? round((float)$b['score_raw'], 2) : null,
+                    'book' => (int)($b['book_n'] ?? 0),
+                    'marks' => !empty($b['normalized']) && !empty($b['marks_norm']) ? $b['marks_norm'] : ($b['marks'] ?? []),
+                    'marks_cur' => $b['marks'] ?? [],
+                    'notes' => (static function (array $n): array { if (array_key_exists(0, $n)) { $n[0] = ''; } if (array_key_exists(4, $n)) { $n[4] = ''; } return $n; })(is_array($b['notes'] ?? null) ? array_values($b['notes']) : []),
+                    'durability' => $b['durability'] ?? null,
+                    'durability_note' => (string)($b['durability_note'] ?? ''),
+                    'stability' => $b['stability'] ?? null,
+                    'stability_note' => (string)($b['stability_note'] ?? ''),
+                    'mult30' => $b['mult30'] ?? null,
+                    'mult30_note' => (string)($b['mult30_note'] ?? ''),
+                    'grade_note' => (string)($b['grade_note'] ?? ''),
+                    'what' => (string)($b['what'] ?? ''),
+                    'normalized' => !empty($b['normalized']),
+                    'norm_note' => (string)($b['normalized_note'] ?? ''),
+                    'score_cur' => $b['score_cur'] ?? null,
+                    'grade_cur' => (string)($b['grade_cur'] ?? ''),
+                    'chronic' => !empty($per['chronic']),
+                    'c5_capped' => $per['c5_capped'] ?? null,
+                    'ptip' => price_tip_parts([
+                        'price_score' => $b['price_score'] ?? null,
+                        'price_label' => (string)($b['price_label'] ?? ''),
+                        'c1' => $marksEff[0] ?? null,
+                        'c5' => $marksEff[4] ?? null,
+                        'per_share' => $per,
+                        'notes' => $b['notes'] ?? [],
+                        'sector' => $stockUni[$ticker]['sector'] ?? '',
+                        'is_bank' => !empty($stockUni[$ticker]['is_bank']),
+                        'turnover' => $stockUni[$ticker]['turnover'] ?? null,
+                        'c5_capped' => $per['c5_capped'] ?? null,
+                        'data_flag' => $b['data_flag'] ?? null,
+                    ]),
+                ];
+            }
+        } elseif ($isin !== null && isset($fundByIsin[$isin])) {
+            $f = $fundByIsin[$isin];
+            if ($f['score'] !== null && $f['grade'] !== null) {
+                $entry = [
+                    'src' => 'fund',
+                    'grade' => (string)$f['grade'],
+                    'score' => round((float)$f['score'], 2),
+                    'book' => (int)($f['filled'] ?? 0),
+                    'marks' => $f['marks'] ?? [],
+                    'marks_cur' => $f['marks'] ?? [],
+                    'notes' => is_array($f['notes'] ?? null) ? array_values($f['notes']) : [],
+                    'closed' => ($f['type'] ?? '') === 'closed',
+                ];
+            }
+        }
+        if ($entry !== null) {
+            $ratingMap[$key] = $entry;
+        }
+    }
+} catch (Throwable $e) {
+    $ratingMap = [];
 }
 
-$tableHoldings = array_map(function ($h) use ($digestNotes, $yieldGroups, $freqPerYear) {
-    [$yield, $yieldCost, $yieldEst] = payout_yield($h, $digestNotes, $yieldGroups, $freqPerYear);
-    return [
-    'yield' => $yield,
-    'yield_cost' => $yieldCost,
-    'yield_est' => $yieldEst,
-    'name' => $h['name'],
-    'category' => $h['category'] ?: '—',
-    'qty' => $h['quantity'] !== null ? (float)$h['quantity'] : null,
-    'price' => $h['current_price'] !== null ? (float)$h['current_price'] : null,
-    'avg_price' => $h['avg_price'] !== null ? (float)$h['avg_price'] : null,
-    'change_pct' => $h['value_change_pct'] !== null
-        ? ((float)$h['value_change_abs'] < 0 ? -abs((float)$h['value_change_pct']) : (float)$h['value_change_pct']) / 100
-        : null,
-    'value' => $h['current_value'] !== null ? (float)$h['current_value'] : null,
-    'share_pct' => $h['share_pct'] !== null ? (float)$h['share_pct'] / 100 : null,
+/**
+ * Сводка по портфелю: сколько позиций с рейтингом, распределение букв и средний
+ * балл по классам — взвешенный по стоимости позиции. Нулевые остатки (0 ₽) в
+ * сводку не входят: вес нулевой, а «позицией» они уже не являются. Облигации
+ * книгой не оцениваются, поэтому в средние не попадают и видны как прочерк.
+ */
+$ratingClass = static function (string $category): ?string {
+    if ($category === 'Акции') return 'stock';
+    if ($category === 'Фонды') return 'fund';
+    return null;
+};
+$sumByClass = [];
+foreach ($pageData['holdings'] as $h) {
+    $value = $h['value'] !== null ? (float)$h['value'] : 0.0;
+    if ($value <= 0) {
+        continue;
+    }
+    $ratingSummary['live']++;
+    $cls = $ratingClass((string)$h['category']);
+    if ($cls !== null) {
+        $sumByClass[$cls]['live'] = ($sumByClass[$cls]['live'] ?? 0) + 1;
+    }
+    $entry = $ratingMap[(string)$h['category'] . '|' . $h['name']] ?? null;
+    if ($entry === null) {
+        continue;
+    }
+    $ratingSummary['rated']++;
+    if (isset($ratingSummary['by_grade'][$entry['grade']])) {
+        $ratingSummary['by_grade'][$entry['grade']]++;
+    }
+    if ($cls !== null) {
+        $sumByClass[$cls]['rated'] = ($sumByClass[$cls]['rated'] ?? 0) + 1;
+        $sumByClass[$cls]['weight'] = ($sumByClass[$cls]['weight'] ?? 0.0) + $entry['score'] * $value;
+        $sumByClass[$cls]['value'] = ($sumByClass[$cls]['value'] ?? 0.0) + $value;
+        if (($entry['price'] ?? null) !== null) {
+            $sumByClass[$cls]['price_weight'] = ($sumByClass[$cls]['price_weight'] ?? 0.0) + (float)$entry['price'] * $value;
+            $sumByClass[$cls]['price_value'] = ($sumByClass[$cls]['price_value'] ?? 0.0) + $value;
+        }
+    }
+}
+foreach (['stock' => 'Акции', 'fund' => 'Фонды'] as $cls => $label) {
+    $weight = $sumByClass[$cls]['value'] ?? 0.0;
+    $pweight = $sumByClass[$cls]['price_value'] ?? 0.0;
+    $ratingSummary['classes'][$cls] = [
+        'label' => $label,
+        'live' => $sumByClass[$cls]['live'] ?? 0,
+        'rated' => $sumByClass[$cls]['rated'] ?? 0,
+        'avg' => $weight > 0 ? round(($sumByClass[$cls]['weight'] ?? 0.0) / $weight, 2) : null,
+        'avg_price' => $pweight > 0 ? round(($sumByClass[$cls]['price_weight'] ?? 0.0) / $pweight, 2) : null,
     ];
-}, $holdings);
+}
 
-$pageData = [
-    'account' => $selectedAccount,
-    'reportDate' => $latestReport['report_date'] ?? null,
-    'totalValue' => $latestReport ? (float)$latestReport['total_value'] : null,
-    'totalProfit' => $latestReport ? (float)$latestReport['total_profit'] : null,
-    'totalProfitPct' => $latestReport ? (float)$latestReport['total_profit_pct'] / 100 : null,
-    'capital' => $capital,
-    'categoryAlloc' => $categoryAlloc,
-    'sectorAlloc' => $sectorAlloc,
-    'accountFlowSeries' => $accountFlowSeries,
-    'accountList' => $individualAccounts,
-    'accountColors' => $accountColors,
-    'dividendsYtd' => $divTotals['dividend'] + $divTotals['coupon'],
-    'feesTotal' => $fees ? (float)$fees['total'] : null,
-    'holdings' => $tableHoldings,
-    'categoryColors' => $categoryColors,
-];
+$pageData['ratings'] = $ratingMap;
+$pageData['rtCriteria'] = $ratingCriteria;
+$pageData['ratingSummary'] = $ratingSummary;
+
+/** Балл 0–10 в русской записи: 8,43. */
+function rt_num(?float $n, int $dec = 2): string
+{
+    return $n === null ? '—' : number_format($n, $dec, ',', ' ');
+}
 ?>
 <!doctype html>
 <html lang="ru">
@@ -246,6 +219,65 @@ $pageData = [
 <title>Портфель — дашборд</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=PT+Serif:wght@400;700&family=Manrope:wght@400;500;600;700;800&display=swap">
 <link rel="stylesheet" href="assets/style.css?v=9">
+<style>
+  /* Портфель: 13 колонок должны влезать в экран без горизонтальной прокрутки */
+  main{ max-width:1680px; }
+  .table-scroll{ overflow-x:visible; }
+  .table-scroll table thead th{ padding:8px 6px; font-size:10.5px; letter-spacing:.02em; }
+  .table-scroll table tbody td{ padding:8px 6px; }
+  .table-scroll table tbody td div{ font-size:10.5px; }
+
+  /* Подсказка к рейтингу: разбивка по критериям (как в скринере) */
+  .rating-tip{
+    position:fixed; z-index:80; min-width:380px; max-width:560px; padding:12px 14px;
+    background:var(--surface); border:1px solid var(--border); border-radius:12px;
+    box-shadow:0 12px 32px rgba(0,0,0,.45); font-size:12.5px; line-height:1.45;
+    pointer-events:none; max-height:82vh; overflow:hidden;
+  }
+  .rating-tip .rt-head{ font-weight:700; margin-bottom:4px; }
+  .rating-tip .rt-sub{ color:var(--muted); font-size:11px; line-height:1.3; margin:0 0 8px; }
+  .rating-tip .rt-row{ display:flex; align-items:flex-start; gap:8px; margin:4px 0; }
+  .rating-tip .rt-body{ flex:1; min-width:0; }
+  .rating-tip .rt-line{ display:flex; align-items:baseline; gap:8px; }
+  .rating-tip .rt-dot{ width:9px; height:9px; border-radius:50%; flex:none; margin-top:4px; }
+  .rating-tip .rt-name{ flex:1; color:var(--text-secondary); }
+  .rating-tip .rt-w{ color:var(--muted); font-size:11px; }
+  .rating-tip .rt-note{ color:var(--muted); font-size:11px; line-height:1.3; margin-top:0; }
+  .rating-tip .rt-val{ font-weight:700; white-space:nowrap; }
+  .rating-tip .rt-sum{ margin-top:7px; padding-top:6px; border-top:1px solid var(--border); }
+  .rating-tip .rt-off{ color:var(--muted); font-size:11.5px; }
+  .rating-tip .rt-man{ margin-top:8px; padding-top:7px; border-top:1px dashed var(--border); font-size:11.5px; }
+  .rating-tip .rt-man b{ color:var(--text-primary); }
+  .rating-tip .rt-was{ color:var(--muted); text-decoration:line-through; }
+
+  /* Рейтинг в таблице позиций */
+  .rt-cell{ white-space:nowrap; cursor:help; }
+  .rt-cell b{ font-size:13px; }
+  .rt-cell .rt-cell-score{ color:var(--text-secondary); font-variant-numeric:tabular-nums; }
+
+  /* Сводка по портфелю над таблицей */
+  .rt-sum{
+    display:flex; flex-wrap:wrap; align-items:center; gap:4px 18px;
+    margin:8px 0 10px; padding:8px 12px;
+    background:var(--surface-2); border:1px solid var(--border); border-radius:10px;
+    font-size:12.5px; color:var(--text-secondary);
+  }
+  .rt-sum b{ color:var(--text-primary); }
+  .rt-sum .rt-sum-item{ display:inline-flex; align-items:baseline; gap:5px; }
+  .rt-sum .rt-sum-lbl{ color:var(--muted); }
+  .rt-sum .rt-g{ font-weight:700; }
+  .rt-sum .rt-gA{ color:var(--good); }
+  .rt-sum .rt-gB{ color:var(--text-primary); }
+  .rt-sum .rt-gC{ color:var(--muted); }
+  .rt-sum .rt-gD{ color:var(--bad); }
+  .rt-sum .rt-hint{ color:var(--muted); font-size:11px; }
+
+/* значок «можно наводить» у заголовков колонок с подсказкой */
+th .hint-q{display:inline-block;width:12px;height:12px;line-height:11px;margin-left:4px;
+  border:1px solid currentColor;border-radius:50%;font-size:9px;font-weight:700;text-align:center;
+  opacity:.55;cursor:help;vertical-align:1px;user-select:none}
+th:hover .hint-q{opacity:.9}
+</style>
 </head>
 <body>
 <?php render_nav('index.php'); ?>
@@ -281,6 +313,19 @@ $pageData = [
     <h2>Капитал во времени</h2>
     <p class="hint">Стоимость портфеля на каждый загруженный отчёт по этому счёту</p>
     <div class="chart-wrap"><svg id="capChart" viewBox="0 0 1080 320"></svg><div class="tooltip" id="capTip"></div></div>
+</div>
+
+<div class="card">
+    <h2>Количество бумаг</h2>
+    <p class="hint">Сколько бумаг на счету в каждом отчёте — независимо от цены. Рост здесь означает покупки, а не рост рынка.</p>
+    <div id="qtyContent">
+        <div class="chart-wrap"><svg id="qtyChart" viewBox="0 0 1080 300"></svg><div class="tooltip" id="qtyTip"></div></div>
+        <div class="legend" id="qtyLegend"></div>
+        <table id="qtyTable">
+            <thead><tr><th>Категория</th><th class="num">Штук</th><th class="num">Изменение</th><th class="num">Позиций</th></tr></thead>
+            <tbody></tbody>
+        </table>
+    </div>
 </div>
 
 <div class="card">
@@ -327,23 +372,65 @@ $pageData = [
         </div>
         <div class="chips" id="catChips"></div>
     </div>
+    <?php $rs = $ratingSummary; ?>
+    <?php if ($rs['live'] > 0): ?>
+    <div class="rt-sum">
+        <span class="rt-sum-item"><span class="rt-sum-lbl">С рейтингом</span>
+            <span><b><?= (int)$rs['rated'] ?></b> из <?= (int)$rs['live'] ?> позиций</span></span>
+        <span class="rt-sum-item"><span class="rt-sum-lbl">Буквы</span>
+            <?php foreach ($rs['by_grade'] as $g => $n): ?>
+                <span class="rt-g rt-g<?= $g ?>"><?= $g ?> <b><?= (int)$n ?></b></span>
+            <?php endforeach; ?>
+        </span>
+        <?php foreach ($rs['classes'] as $c): ?>
+            <?php if ((int)$c['live'] === 0) continue; ?>
+            <span class="rt-sum-item"><span class="rt-sum-lbl"><?= htmlspecialchars($c['label']) ?></span>
+                <?php if ((int)$c['rated'] > 0): ?>
+                    <b><?= rt_num($c['avg']) ?></b> <span class="rt-hint">качество</span>
+                    <?php if ($c['avg_price'] !== null): ?>
+                        · <b><?= rt_num($c['avg_price']) ?></b> <span class="rt-hint">цена</span>
+                    <?php endif; ?>
+                    <span class="rt-hint">· взвешено по стоимости, учтено <?= (int)$c['rated'] ?> из <?= (int)$c['live'] ?></span>
+                <?php else: ?>
+                    <b>нет оценённых</b> <span class="rt-hint">учтено 0 из <?= (int)$c['live'] ?></span>
+                <?php endif; ?>
+            </span>
+        <?php endforeach; ?>
+    </div>
+    <?php endif; ?>
     <div class="table-scroll">
         <table>
             <thead>
                 <tr>
                     <th class="sortable" data-k="name">Бумага</th>
                     <th class="sortable" data-k="category">Категория</th>
+                    <th class="sortable num" data-k="rating_score" title="Буква и балл качества 0–10 из книги рейтинга: у акций — шесть критериев качества (защита от инфляции, рост прибыли, качество эмитента, отдача акционерам, прозрачность, риски; A только при качестве ≥8,0, книге 7/7 и устойчивости ≥8 из 10), у фондов — своя книга. Рядом — цена словом (дивиденды и оценка компании): дёшево, нормально, дорого, очень дорого. «—» — бумаги нет в книге">Рейтинг<span class="hint-q" title="Можно наводить — покажет пояснение" aria-label="Можно наводить — покажет пояснение">?</span></th>
                     <th class="sortable num" data-k="qty">Кол-во</th>
-                    <th class="sortable num" data-k="price">Цена</th>
+                    <th class="sortable num" data-k="qty_delta" title="Изменение количества с прошлого отчёта">Кол-во Δ</th>
+                    <th class="sortable num" data-k="price">Цена<span class="hint-q" title="Можно наводить — покажет пояснение" aria-label="Можно наводить — покажет пояснение">?</span></th>
                     <th class="sortable num" data-k="avg_price">Ср. цена</th>
                     <th class="sortable num" data-k="change_pct">Изм., %</th>
                     <th class="sortable num" data-k="yield" title="Выплаты за последние 12 мес к текущей цене; ниже — к вашей средней цене покупки. Облигации — купон к цене">Доходн., %</th>
+                    <th class="sortable num" data-k="net_income" title="Верхняя цифра — выплаты за 12 мес после НДФЛ 13%. Нижняя — переоценка к средней цене покупки. В подсказке — итого и реальная">Поток / переоц., %</th>
+                    <th class="sortable num" data-k="net_yield" title="Поток после НДФЛ плюс переоценка к средней цене покупки">Итого, %</th>
+                    <th class="sortable num" data-k="real_net" title="Итого за вычетом инфляции (ИПЦ за 12 мес)">Реально, %</th>
                     <th class="sortable num" data-k="value">Стоимость</th>
                     <th class="sortable num" data-k="share_pct">Доля</th>
                 </tr>
             </thead>
             <tbody id="holdingsBody"></tbody>
         </table>
+        <p class="muted" style="font-size:12px; margin-top:10px;">
+            «Поток» — выплаты за 12 месяцев после НДФЛ 13%: то, что реально приходит на счёт.
+            «Переоценка» — отклонение текущей цены от средней цены покупки, то есть с момента входа. У акций и облигаций это стоимость актива,
+            а у ЗПИФ — биржевая цена пая: её падение при неизменной СЧА означает не убыток, а рост дисконта.
+            «Итого» = поток + переоценка. «Реально» = итого минус ИПЦ <span id="ipcNote"></span>.
+            В колонке «Рейтинг» — буква и балл качества из книги рейтинга: у акций книга 128 ликвидных бумаг TQBR
+            (качество — защита от инфляции, рост прибыли, качество эмитента, прозрачность и риски; устойчивость — только ограничивает букву), рядом цена словом из дивидендов и оценки компании.
+            У фондов — книга рынка. Прочерк «—» значит, что бумаги в книге нет; еврооблигации книгами
+            не оцениваются. В сводке взвешенный средний считается по стоимости позиции, нулевые
+            остатки и позиции без рейтинга в него не входят; качество и цена усредняются отдельно.
+        </p>
     </div>
 </div>
 
@@ -385,6 +472,7 @@ $pageData = [
     </table>
 </div>
 
+<div class="rating-tip" id="ratingTip" hidden></div>
 <script>
 const DATA = <?= json_encode($pageData, JSON_UNESCAPED_UNICODE) ?>;
 
@@ -396,6 +484,9 @@ const fmtRubShort = n => {
   return fmtRub(n);
 };
 const fmtPct = (n,digits=1) => (n>=0?'+':'') + (n*100).toFixed(digits) + '%';
+const fmtInt = n => n.toLocaleString('ru-RU',{maximumFractionDigits:6});
+const fmtQtyDelta = n => n==null ? '—' : n>0 ? '+'+fmtInt(n) : n<0 ? '−'+fmtInt(Math.abs(n)) : '0';
+const escHtml = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 const monthsShort = ['Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'];
 const fmtDateShort = iso => { const d=new Date(iso); return monthsShort[d.getMonth()] + ' ' + String(d.getFullYear()).slice(2); };
 const fmtDateFull = iso => { const d=new Date(iso);
@@ -419,12 +510,16 @@ function catColor(name){ return DATA.categoryColors[name] || '#898781'; }
 
 /* ---------------- KPI strip ---------------- */
 function drawKpis(){
+  const qty = DATA.qtyTotal;
+  const qtyDelta = qty.delta==null ? 'нет прошлого отчёта' : qty.delta===0 ? 'без изменений'
+    : `${fmtQtyDelta(qty.delta)} шт к ${qty.prevDate.slice(8,10)}.${qty.prevDate.slice(5,7)}`;
   const kpis = [
     {lbl:'Стоимость портфеля', val: DATA.totalValue!=null?fmtRubShort(DATA.totalValue):'—',
      delta: DATA.totalProfitPct!=null? fmtPct(DATA.totalProfitPct)+' с начала периода' : '', dcls: (DATA.totalProfitPct||0)>=0?'up':'down'},
     {lbl:'Прибыль за период', val: DATA.totalProfit!=null?fmtRubShort(DATA.totalProfit):'—', delta:'на '+(DATA.reportDate||'—'), dcls:(DATA.totalProfit||0)>=0?'up':'down'},
     {lbl:'Дивиденды и купоны', val: fmtRubShort(DATA.dividendsYtd||0), delta:'с начала периода отчёта', dcls:'up'},
     {lbl:'Комиссии и налоги', val: DATA.feesTotal!=null?fmtRubShort(DATA.feesTotal):'—', delta:'за период', dcls:'down'},
+    {lbl:'Бумаг в портфеле', val: qty.qty!=null?fmtInt(qty.qty):'—', delta:qtyDelta, dcls:qty.delta>0?'up':qty.delta<0?'down':''},
   ];
   document.getElementById('kpis').innerHTML = kpis.map(k=>`
     <div class="kpi">
@@ -432,6 +527,57 @@ function drawKpis(){
       <div class="val">${k.val}</div>
       <div class="delta ${k.dcls}">${k.delta}</div>
     </div>`).join('');
+}
+
+/* ---------------- Quantity by category ---------------- */
+function drawQtyChart(){
+  const content = document.getElementById('qtyContent');
+  const rows = DATA.qtySeries;
+  if(rows.length===0){ content.innerHTML = '<p class="muted">Нет данных о количестве.</p>'; return; }
+  const svg = document.getElementById('qtyChart');
+  svg.innerHTML='';
+  const cats = DATA.qtyByCat;
+  const W=1080,H=300, M={l:78,r:20,t:16,b:36};
+  const iw=W-M.l-M.r, ih=H-M.t-M.b, n=rows.length;
+  const vmax = niceMax(Math.max(...rows.flatMap(r=>cats.map(c=>r.byCat[c.name]||0)))*1.08);
+  const x = i => n>1 ? M.l+iw*i/(n-1) : M.l+iw/2;
+  const y = v => M.t+ih-(v/vmax)*ih;
+  const axisQty = v => Math.abs(v)>=10000 ? fmtInt(v/1000)+' тыс' : fmtInt(v);
+  for(let t=0;t<=5;t++){
+    const v=vmax*t/5, yy=y(v);
+    svg.appendChild(svgEl('line',{x1:M.l,x2:W-M.r,y1:yy,y2:yy,class:'grid-line'}));
+    const lbl=svgEl('text',{x:M.l-10,y:yy+4,class:'axis-text','text-anchor':'end'});
+    lbl.textContent=axisQty(v); svg.appendChild(lbl);
+  }
+  rows.forEach((r,i)=>{
+    const lbl=svgEl('text',{x:x(i),y:H-10,class:'axis-text','text-anchor':'middle'});
+    lbl.textContent=fmtDateShort(r.date); svg.appendChild(lbl);
+  });
+  const tip=document.getElementById('qtyTip');
+  cats.forEach(c=>{
+    const color=catColor(c.name);
+    const path=rows.map((r,i)=>`${i?'L':'M'} ${x(i)} ${y(r.byCat[c.name]||0)}`).join(' ');
+    svg.appendChild(svgEl('path',{d:path,fill:'none',stroke:color,'stroke-width':2.5,'stroke-linejoin':'round','stroke-linecap':'round'}));
+    rows.forEach((r,i)=>{
+      const v=r.byCat[c.name]||0, cx=x(i), cy=y(v);
+      svg.appendChild(svgEl('circle',{cx,cy,r:3.5,fill:'var(--surface)',stroke:color,'stroke-width':2}));
+      const hit=svgEl('circle',{cx,cy,r:9,fill:'transparent'});
+      hit.addEventListener('mousemove',()=>{
+        const box=svg.getBoundingClientRect();
+        tip.style.left=((cx/W)*box.width)+'px'; tip.style.top=((cy/H)*box.height)+'px'; tip.style.opacity=1;
+        tip.innerHTML=`<b>${escHtml(c.name)}</b> · ${escHtml(r.date)} · ${fmtInt(v)} шт`;
+      });
+      hit.addEventListener('mouseleave',()=>tip.style.opacity=0);
+      svg.appendChild(hit);
+    });
+  });
+  document.getElementById('qtyLegend').innerHTML=cats.map(c=>
+    `<div class="legend-item"><span class="swatch" style="background:${catColor(c.name)}"></span>${escHtml(c.name)} · ${fmtInt(c.qty)} шт · ${c.delta==null?'—':fmtQtyDelta(c.delta)+' шт'}</div>`
+  ).join('');
+  document.querySelector('#qtyTable tbody').innerHTML=cats.map(c=>`
+    <tr><td>${escHtml(c.name)}</td><td class="num">${fmtInt(c.qty)}</td>
+    <td class="num" style="color:${c.delta==null?'var(--muted)':c.delta>0?'var(--good)':c.delta<0?'var(--bad)':'inherit'}">${c.delta==null?'—':fmtQtyDelta(c.delta)}</td>
+    <td class="num">${fmtInt(c.positions)}</td></tr>`).join('');
 }
 
 /* ---------------- Capital line chart ---------------- */
@@ -645,31 +791,251 @@ function drawAccountFlows(){
 /* ---------------- Holdings table ---------------- */
 let activeCat = 'Все';
 let sortKey = 'value', sortDir = -1;
+/* Рейтинг приходит из книг (DATA.ratings): ключ — «категория|название». */
+const RT = DATA.ratings || {};
+const rtOf = h => RT[(h.category||'') + '|' + h.name] || null;
+const rtNum = (v, dec=2) => v==null ? '—' : Number(v).toFixed(dec).replace('.', ',');
+const rtGradeColor = g => g==='A' ? 'var(--good)' : g==='B' ? 'var(--text-primary)' : g==='C' ? 'var(--muted)' : 'var(--bad)';
+const rtPriceColor = l => l==='дёшево' ? 'var(--good)' : l==='нормально' ? 'var(--text-primary)' : l==='дорого' ? 'var(--muted)' : l==='очень дорого' ? 'var(--bad)' : 'var(--muted)';
+function rtCell(h){
+  const r = rtOf(h);
+  if (!r){
+    const why = h.category === 'Еврооблигации'
+      ? 'Облигации книгой рейтинга не оцениваются'
+      : 'Бумаги нет в книге рейтинга';
+    return `<td class="num"><span style="color:var(--muted)" title="${why}">—</span></td>`;
+  }
+  return `<td class="num rt-cell" data-rtkey="${escHtml((h.category||'') + '|' + h.name)}" data-name="${escHtml(h.name)}">`
+    + `<b style="color:${rtGradeColor(r.grade)}">${escHtml(r.grade)}</b> `
+    + `<span class="rt-cell-score">${rtNum(r.score)}</span>`
+    + (r.src === 'stock' && r.price_label
+        ? ` · <span class="price-word"${r.ptip ? ` data-ptip="${escHtml(JSON.stringify(r.ptip))}"` : ''}`
+          + ` style="color:${rtPriceColor(r.price_label)};cursor:help">${escHtml(r.price_label)}</span>`
+        : '')
+    + `</td>`;
+}
+function sortValue(h){
+  if (sortKey === 'rating_score'){ const r = rtOf(h); return r ? r.score : null; }
+  return h[sortKey];
+}
 function renderTable(){
   const cats = ['Все', ...new Set(DATA.holdings.map(h=>h.category))];
-  document.getElementById('catChips').innerHTML = cats.map(c=>`<button class="chip ${c===activeCat?'active':''}" data-c="${c}">${c}</button>`).join('');
+  document.getElementById('catChips').innerHTML = cats.map(c=>`<button class="chip ${c===activeCat?'active':''}" data-c="${escHtml(c)}">${escHtml(c)}</button>`).join('');
   let rows = DATA.holdings.filter(h=> activeCat==='Все' || h.category===activeCat);
   rows = rows.slice().sort((a,b)=>{
-    const av=a[sortKey], bv=b[sortKey];
+    const av=sortValue(a), bv=sortValue(b);
     if(av==null && bv==null) return 0;
     if(av==null) return 1; if(bv==null) return -1;
     return (av>bv?1:av<bv?-1:0)*sortDir;
   });
   document.getElementById('holdingsBody').innerHTML = rows.map(h=>`
     <tr>
-      <td>${h.name}</td>
-      <td><span class="layer-tag" style="background:${catColor(h.category)}">${h.category}</span></td>
+      <td>${escHtml(h.name)}</td>
+      <td><span class="layer-tag" style="background:${catColor(h.category)}">${escHtml(h.category)}</span></td>
+      ${rtCell(h)}
       <td class="num">${h.qty!=null? h.qty.toLocaleString('ru-RU',{maximumFractionDigits:2}) : '—'}</td>
+      <td class="num" style="color:${h.qty_delta==null?'var(--muted)':h.qty_delta>0?'var(--good)':h.qty_delta<0?'var(--bad)':'inherit'}">${fmtQtyDelta(h.qty_delta)}</td>
       <td class="num">${h.price!=null? h.price.toLocaleString('ru-RU',{maximumFractionDigits:2}) : '—'}</td>
       <td class="num" style="color:var(--text-secondary);">${h.avg_price!=null? h.avg_price.toLocaleString('ru-RU',{maximumFractionDigits:2}) : '—'}</td>
       <td class="num" style="color:${h.change_pct==null?'var(--muted)':(h.change_pct>=0?'var(--good)':'var(--bad)')}; font-weight:700;">${h.change_pct!=null? fmtPct(h.change_pct,1) : '—'}</td>
       <td class="num" title="${h.yield_est?'оценка по последней выплате × частоту':''}">${h.yield!=null
         ? `<b>${h.yield_est?'≈':''}${(h.yield*100).toFixed(1)}%</b>${h.yield_cost!=null?`<div class="muted" style="font-size:11px;">${(h.yield_cost*100).toFixed(1)}% к покупке</div>`:''}`
         : '<span style="color:var(--muted)">—</span>'}</td>
+      <td class="num" title="итого ${h.net_yield!=null?(h.net_yield*100).toFixed(1)+'%':''}${h.real_net!=null?', реально '+(h.real_net*100).toFixed(1)+'% (минус ИПЦ '+(DATA.ipc*100).toFixed(2)+'%)':''}">${h.net_income!=null
+        ? `<b>${(h.net_income*100).toFixed(1)}%</b><div style="font-size:11px;color:${h.revaluation==null?'var(--muted)':(h.revaluation>=0?'var(--good)':'var(--bad)')};">${h.revaluation!=null? (h.revaluation>=0?'+':'')+(h.revaluation*100).toFixed(1)+'%' : '—'}</div>`
+        : '<span style="color:var(--muted)">—</span>'}</td>
+      <td class="num" style="font-weight:700; color:${h.net_yield==null?'var(--muted)':(h.net_yield>=0?'var(--good)':'var(--bad)')};">${h.net_yield!=null? ((h.net_yield>=0?'+':'')+(h.net_yield*100).toFixed(1)+'%') : '—'}</td>
+      <td class="num" style="color:${h.real_net==null?'var(--muted)':(h.real_net>=0?'var(--good)':'var(--bad)')};">${h.real_net!=null? ((h.real_net>=0?'+':'')+(h.real_net*100).toFixed(1)+'%') : '—'}</td>
       <td class="num">${h.value!=null? fmtRub(h.value) : '—'}</td>
       <td class="num">${h.share_pct!=null? (h.share_pct*100).toFixed(2)+'%' : '—'}</td>
     </tr>`).join('');
 }
+const ipcNote = document.getElementById('ipcNote');
+if (ipcNote && DATA.ipc != null) ipcNote.textContent = `(${(DATA.ipc*100).toFixed(2)}% на ${DATA.ipcAsOf || '—'})`;
+
+/* ---------- подсказка к рейтингу: 7 критериев, устойчивость, потенциал, книга ---------- */
+const rtTipEl = () => document.getElementById('ratingTip');
+const rtCriteria = DATA.rtCriteria || { stock: [], fund: [] };
+function rtColor(mark){
+  if (mark == null) return 'var(--muted)';
+  if (mark >= 7) return 'var(--good)';
+  if (mark >= 5) return '#d29a1a';
+  return 'var(--bad)';
+}
+function placeTip(tip, x, y){
+  const pad = 14;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let left = x + pad, top = y + pad;
+  if (left + w > window.innerWidth - 8) left = x - w - pad;
+  if (top + h > window.innerHeight - 8) top = Math.max(8, y - h - pad);
+  tip.style.left = left + 'px';
+  tip.style.top = top + 'px';
+}
+function joinRu(a){
+  if (!a.length) return '';
+  if (a.length === 1) return a[0];
+  if (a.length === 2) return a[0] + ' и ' + a[1];
+  return a.slice(0, -1).join(', ') + ' и ' + a[a.length - 1];
+}
+function timesWord(f){
+  f = Number(f);
+  if (f === 2) return 'вдвое';
+  if (f === 3) return 'втрое';
+  return 'в ' + f.toFixed(1).replace('.', ',') + ' раза';
+}
+function rtShow(cell, x, y){
+  const tip = rtTipEl();
+  if (!tip) return;
+  const r = RT[cell.dataset.rtkey] || null;
+  const name = cell.dataset.name || '';
+  if (!r){ tip.hidden = true; return; }
+  const isStock = r.src === 'stock';
+  const marks = (r.marks || []).map(v => v == null ? null : Number(v));
+  const marksCur = (r.marks_cur || []).map(v => v == null ? null : Number(v));
+  const notes = r.notes || [];
+  const crit = rtCriteria[r.src] || [];
+  const qualityWeight = isStock
+    ? (crit.reduce((s, c) => s + ((c.name === 'Доходность потока' || c.name === 'Оценка и ликвидность') ? 0 : (c.weight || 0)), 0) || 0.65)
+    : 0;
+  const book = Number(r.book || 0);
+  let head = isStock
+    ? `${escHtml(name)} — рейтинг ${escHtml(r.grade)}, ${rtNum(r.score)} из 10 · данные: ${book} из 7 критериев`
+    : `${escHtml(name)} — ${escHtml(r.grade)} (${rtNum(r.score)} из 10) · книга ${book}/7`;
+  let body = `<div class="rt-head">${head}</div>`;
+  if (r.what) body += `<div class="rt-sub">${escHtml(r.what)}</div>`;
+  let order = crit.map((c, i) => i).filter(i => !(isStock && (crit[i].name === 'Доходность потока' || crit[i].name === 'Оценка и ликвидность')));
+  if (isStock) {
+    const c8i = crit.findIndex(c => c.name === 'Отдача акционерам');
+    const q4i = crit.findIndex(c => c.name === 'Качество эмитента');
+    if (c8i >= 0 && q4i >= 0) { order.splice(order.indexOf(c8i), 1); order.splice(order.indexOf(q4i) + 1, 0, c8i); }
+  }
+  order.forEach(i => {
+    const c = crit[i];
+    const m = marks[i];
+    const mc = marksCur[i];
+    if (m == null && !isStock) return;              // у фондов незаполненный критерий не показываем
+    const note = notes[i] || '';
+    const changed = mc != null && m != null && mc !== m;
+    const val = changed ? `<span class="rt-was">${rtNum(mc, 1)}</span> → ${rtNum(m, 1)}/10`
+      : (m == null ? '—' : rtNum(m, 1) + '/10');
+    body += `<div class="rt-row"><span class="rt-dot" style="background:${rtColor(m)}"></span>`
+      + `<div class="rt-body"><div class="rt-line">`
+      + `<span class="rt-name">${escHtml(c.name)}</span>`
+      + (!isStock ? `<span class="rt-w">· ${Math.round((c.weight || 0) * 100)}%</span>` : '')
+      + `<span class="rt-val">${val}</span></div>`
+      + (note ? `<div class="rt-note">${escHtml(note)}</div>` : '')
+      + `</div></div>`;
+  });
+  const rawScore = r.score_raw != null ? r.score_raw : r.score;
+  if (isStock) {
+    body += `<div class="rt-row rt-sum"><span class="rt-dot" style="background:var(--accent)"></span>`
+      + `<span class="rt-name">Итоговый балл:</span>`
+      + `<span class="rt-val">${rtNum(r.score)}</span></div>`;
+    const q = Number(r.score);
+    const bookCap = (book < 5 && q >= 6.5) ? 'C' : ((book < 7 && q >= 8.0) ? 'B' : null);
+    if (bookCap) {
+      body += `<div class="rt-off" style="margin:6px 0 0">Данных хватает не по всем критериям — поэтому буква не выше ${bookCap}</div>`;
+    }
+    if (r.stability != null){
+      const snum = Number(r.stability);
+      const cap = snum >= 8 ? 'A' : (snum >= 5 ? 'B' : 'C');
+      const num = Number.isInteger(snum) ? String(snum) : snum.toFixed(1).replace('.', ',');
+      let txt = r.stability_note ? r.stability_note.charAt(0).toUpperCase() + r.stability_note.slice(1) : '';
+      if (cap !== 'A') { txt = (txt ? txt + ' ' : '') + 'Поэтому выше ' + cap + ' не поднимаем.'; }
+      body += `<div class="rt-row"><span class="rt-dot" style="background:#7c8da6"></span>`
+        + `<div class="rt-body"><div class="rt-line"><span class="rt-name"><b>Устойчивость ${escHtml(num)} из 10.</b></span></div>`
+        + `<div class="rt-note">${escHtml(txt)}</div></div></div>`;
+    }
+  } else {
+    body += `<div class="rt-row rt-sum"><span class="rt-dot" style="background:var(--accent)"></span>`
+      + `<span class="rt-name">Итог по весам${book < 7 ? ' · неполная книга' : ''}${r.closed ? ' · без биржи, не выше B' : ''}</span>`
+      + `<span class="rt-val">${rtNum(rawScore)}</span></div>`;
+  }
+  if (isStock){
+    if (r.mult30 != null){
+      const f = Number(r.mult30);
+      const title = `Потенциал ×${f.toFixed(1).replace('.', ',')} за 30 лет.`;
+      const src = r.mult30_note || '';
+      const gm = src.match(/Прибыль (растёт|снижается) на ([\d,]+)% в год/);
+      const growth = gm ? `при прибыли, ${gm[1] === 'растёт' ? 'растущей' : 'снижающейся'} на ${gm[2]}% в год${gm[1] === 'растёт' ? ' сверх инфляции' : ''}` : '';
+      let price = 'и текущей цене';
+      if (/дешевле своей обычной оценки/.test(src)) price = 'и цене дешевле обычной';
+      else if (/дороже своей обычной оценки/.test(src)) price = 'и цене дороже обычной';
+      const move = f >= 1.05 ? `может подорожать ${timesWord(f)}` : (f <= 0.5 ? `может стоить ${timesWord(1 / f)} меньше` : (f <= 0.95 ? 'может стоить меньше' : 'может остаться примерно на том же уровне'));
+      const where = growth ? `${growth}, ${price}` : price.replace(/^и /, 'при ');
+      body += `<div class="rt-row"><span class="rt-dot" style="background:#2e7d32"></span>`
+        + `<div class="rt-body"><div class="rt-line"><span class="rt-name"><b>${escHtml(title)}</b></span></div>`
+        + `<div class="rt-note">${escHtml(where.charAt(0).toUpperCase() + where.slice(1))} бизнес через 30 лет ${move}.</div></div></div>`;
+    } else {
+      body += `<div class="rt-row rt-off"><span class="rt-dot" style="background:var(--muted)"></span>`
+        + `<div class="rt-body"><div class="rt-line"><span class="rt-name"><b>Потенциал за 30 лет не посчитан.</b></span></div>`
+        + `<div class="rt-note">Не хватает данных для расчёта.</div></div></div>`;
+    }
+  }
+  if (isStock && r.normalized){
+    const cur = r.score_cur != null ? rtNum(r.score_cur) : '';
+    body += `<div class="rt-row"><span class="rt-dot" style="background:#7c8da6"></span>`
+      + `<div class="rt-body"><div class="rt-line"><span class="rt-name"><b>Нормализация данных.</b></span></div>`
+      + `<div class="rt-note">Мы взяли 2012–2021, без кризисных 2022–2025 — иначе война, санкции и обвал рынка искажают картину.${cur ? ` По текущим годам балл был бы ${cur}.` : ''}</div></div></div>`;
+  }
+  tip.innerHTML = body;
+  tip.hidden = false;
+  placeTip(tip, x, y);
+}
+document.getElementById('holdingsBody').addEventListener('mouseover', e=>{
+  if (e.target.closest('.price-word')) return;   // слово цены показывает свою подсказку
+  const cell = e.target.closest('td.rt-cell');
+  if (!cell) return;
+  rtShow(cell, e.clientX, e.clientY);
+});
+document.getElementById('holdingsBody').addEventListener('mousemove', e=>{
+  if (e.target.closest('.price-word')) return;   // слово цены показывает свою подсказку
+  const cell = e.target.closest('td.rt-cell');
+  const tip = rtTipEl();
+  if (!tip) return;
+  if (!cell){ tip.hidden = true; return; }     // на прочерке подсказку убираем
+  if (!tip.hidden) rtShow(cell, e.clientX, e.clientY);
+});
+document.getElementById('holdingsBody').addEventListener('mouseleave', ()=>{ const tip = rtTipEl(); if (tip) tip.hidden = true; });
+
+/* ---------- подсказка к слову цены: из чего сложилось «дёшево / дорого» ---------- */
+function priceTipShow(el, x, y){
+  const tip = rtTipEl();
+  if (!tip) return;
+  let d = null;
+  try { d = JSON.parse(el.dataset.ptip || ''); } catch (e) {}
+  if (!d){ tip.hidden = true; return; }
+  let body = `<div class="rt-head">${escHtml(d.head)}</div>`;
+  (d.rows || []).forEach(r => {
+    body += `<div class="rt-row"><span class="rt-dot" style="background:${r.color || 'var(--muted)'}"></span>`
+      + `<div class="rt-body"><div class="rt-line">`
+      + `<span class="rt-name">${escHtml(r.label)}</span></div>`
+      + `<div class="rt-note">${escHtml(r.text)}</div></div></div>`;
+  });
+  if (d.note) body += `<div class="rt-off" style="margin:6px 0 0">${escHtml(d.note)}</div>`;
+  if (d.verdict) {
+    body += `<div class="rt-row rt-sum" style="margin-top:8px"><span class="rt-dot" style="background:${d.color || 'var(--accent)'}"></span>`
+      + `<span class="rt-name">${escHtml(d.verdict)}</span></div>`;
+  }
+  tip.innerHTML = body;
+  tip.hidden = false;
+  placeTip(tip, x, y);
+}
+document.getElementById('holdingsBody').addEventListener('mouseover', e=>{
+  const w = e.target.closest('.price-word');
+  if (w && w.dataset.ptip) priceTipShow(w, e.clientX, e.clientY);
+});
+document.getElementById('holdingsBody').addEventListener('mousemove', e=>{
+  const w = e.target.closest('.price-word');
+  const tip = rtTipEl();
+  if (!tip) return;
+  if (w && w.dataset.ptip){
+    if (!tip.hidden) priceTipShow(w, e.clientX, e.clientY);
+    return;
+  }
+  if (!e.target.closest('td.rt-cell')) tip.hidden = true;
+});
+
 document.getElementById('catChips').addEventListener('click', e=>{
   const b=e.target.closest('.chip'); if(!b) return;
   activeCat=b.dataset.c; renderTable();
@@ -716,7 +1082,7 @@ function drawMoversNotes(){
   document.getElementById('moversNotesDown').innerHTML = render(down);
 }
 
-function drawAll(){ drawKpis(); drawCapChart(); drawDonut(); drawSectors(); drawMovers(); drawMoversNotes(); drawAccountFlows(); renderTable(); }
+function drawAll(){ drawKpis(); drawCapChart(); drawQtyChart(); drawDonut(); drawSectors(); drawMovers(); drawMoversNotes(); drawAccountFlows(); renderTable(); }
 drawAll();
 if(window.matchMedia){ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawAll); }
 </script>

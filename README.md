@@ -32,6 +32,14 @@ root через панель, раскладка на сервере такая:
    php -r "echo password_hash('ВАШ_ПАРОЛЬ', PASSWORD_DEFAULT), PHP_EOL;"
    ```
 
+3a. **api_token.php**: рядом с `config.php` положить файл `api_token.php` с
+   константой токена — иначе `public/api.php` не запустится:
+   ```php
+   <?php
+   define('FUND_API_TOKEN', 'длинная-случайная-строка');
+   ```
+   Файл в `.gitignore`: токен в репозиторий не попадает.
+
 4. **Python-окружение**: пакет ставится в пользовательский каталог (без root):
    ```
    python3 -m pip install --user "pdfplumber==0.11.0"

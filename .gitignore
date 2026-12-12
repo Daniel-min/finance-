@@ -1,5 +1,9 @@
 config.php
+api_token.php
 storage/uploads/*.pdf
 __pycache__/
 *.pyc
 .DS_Store
+_bak/
+.cache/
+*.log
