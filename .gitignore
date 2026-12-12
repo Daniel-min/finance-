@@ -1,6 +1,11 @@
 config.php
 api_token.php
-storage/uploads/*.pdf
+.env
+*.env
+cookies.txt
+cookie*.txt
+storage/uploads/*
+!storage/uploads/.gitkeep
 __pycache__/
 *.pyc
 .DS_Store
